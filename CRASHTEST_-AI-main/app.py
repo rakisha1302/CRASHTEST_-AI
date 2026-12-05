@@ -1,16 +1,21 @@
 ﻿import streamlit as st
 import numpy as np
 import pandas as pd
-import sqlite3
+import altair as alt
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import IntegrityError
 import json
-import os
 import hashlib
 import hmac
 import secrets
 from datetime import datetime
+from html import escape
 
 # =========================================================
 # CRASHTEST AI | Streamlit Business Intelligence Platform
+# v5 - Crash Safety Rating, Stress Lab, Risk Tornado,
+#      Rescue Plan optimizer, Danger Curve, Insights,
+#      Investor one-pager export
 # =========================================================
 
 st.set_page_config(
@@ -20,16 +25,9 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-DB_PATH = "crashtest_ai.db"
-
-COGS_RATES = {
-    "Cafe": 0.35,
-    "Restaurant": 0.40,
-    "Retail": 0.50,
-    "Technology": 0.20,
-    "Service": 0.25,
-    "Other": 0.40,
-}
+BUSINESS_CATEGORIES = [
+    "Cafe", "Restaurant", "Retail", "Technology", "Service", "Other"
+]
 
 NAV_ITEMS = [
     "Setup",
@@ -37,216 +35,341 @@ NAV_ITEMS = [
     "Analysis",
     "Simulation",
     "Risk",
+    "Stress Lab",
+    "Rescue Plan",
     "What-if",
     "Break-even",
     "Reports",
 ]
 
+NAV_ICONS = {
+    "Setup": "🧭", "Overview": "🏠", "Analysis": "📈", "Simulation": "🎲",
+    "Risk": "🛡️", "Stress Lab": "💥", "Rescue Plan": "🛟", "What-if": "🔀",
+    "Break-even": "⚖️", "Reports": "📄",
+}
+
+# Colour tokens (used by charts and HTML)
+VIOLET = "#8069F2"
+MINT = "#6FE3B0"
+RED = "#FF6B81"
+AMBER = "#FFC46B"
+CYAN = "#5CD3FF"
+GRID = "#2A3046"
+MUTED = "#AAB2C8"
+
 # -------------------------- THEME --------------------------
 
 st.markdown("""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Sora:wght@600;700;800&display=swap');
 :root { color-scheme: dark; }
-html, body, [class*="css"] { font-family: Inter, sans-serif; }
+html, body, [class*="css"] { font-family: 'DM Sans', sans-serif; }
+h1, h2, h3, h4, .display { font-family: 'Sora', 'DM Sans', sans-serif; }
 .stApp {
-    background: #11131D;
+    background:
+        radial-gradient(900px 500px at 85% -10%, rgba(128,105,242,0.16), transparent 60%),
+        radial-gradient(700px 400px at -10% 10%, rgba(92,211,255,0.07), transparent 60%),
+        #0F1220;
     color: #F4F5FA;
 }
-[data-testid="stHeader"] { background: rgba(17,19,29,0.96); }
+[data-testid="stHeader"] { background: rgba(15,18,32,0.85); backdrop-filter: blur(8px); }
 [data-testid="stSidebar"] {
-    background: #1C1F2B;
-    border-right: 1px solid #343849;
+    background: linear-gradient(180deg,#1A1E2F 0%,#151827 100%);
+    border-right: 1px solid #2E3550;
 }
-[data-testid="stSidebar"] > div:first-child { padding-top: 1.4rem; }
+[data-testid="stSidebar"] > div:first-child { padding-top: 1.2rem; }
 [data-testid="stSidebar"] * { color: #F3F4FA; }
-h1, h2, h3, h4 { color: #F7F7FC !important; letter-spacing: -0.5px; }
+h1, h2, h3, h4 { color: #F7F7FC !important; letter-spacing: -0.4px; }
 p, label, .stMarkdown { color: #D9DCE8; }
+
+/* ---------- metrics ---------- */
 div[data-testid="stMetric"] {
-    background: linear-gradient(145deg,#252A3B,#202536);
-    border: 1px solid #3B4258;
-    padding: 17px 18px;
-    border-radius: 16px;
+    background: linear-gradient(150deg,#232940,#1B2033);
+    border: 1px solid #343C58;
+    border-left: 3px solid #8069F2;
+    padding: 16px 18px;
+    border-radius: 14px;
 }
 div[data-testid="stMetricLabel"] { color: #AEB7D0 !important; }
-div[data-testid="stMetricValue"] { color: #FFFFFF !important; font-weight: 800; }
+div[data-testid="stMetricValue"] { color: #FFFFFF !important; font-weight: 700; font-family: 'Sora', sans-serif; }
 div[data-testid="stMetricDelta"] { color: #A9E8C4 !important; }
 div[data-testid="stTabs"] button { color: #DCE0F0; }
+
+/* ---------- buttons ---------- */
 .stButton > button, .stDownloadButton > button {
     border-radius: 10px;
     border: 1px solid #6554B8;
-    background: #6652D8;
+    background: linear-gradient(135deg,#6B55E0,#8069F2);
     color: white;
     font-weight: 700;
     min-height: 42px;
+    transition: transform .12s ease, box-shadow .12s ease;
 }
 .stButton > button:hover, .stDownloadButton > button:hover {
-    border-color: #9A8BFF;
-    background: #7865EB;
+    border-color: #B3A6FF;
+    background: linear-gradient(135deg,#7863EA,#9A87FF);
     color: white;
+    transform: translateY(-1px);
+    box-shadow: 0 6px 18px rgba(128,105,242,0.35);
 }
-.stTextInput input, .stNumberInput input, .stSelectbox div,
-.stTextArea textarea {
-    background: #202536 !important;
+.stButton > button:focus-visible { outline: 2px solid #6FE3B0; outline-offset: 2px; }
+
+/* ---------- inputs ---------- */
+.stTextInput input, .stNumberInput input, .stSelectbox div, .stTextArea textarea {
+    background: #1E2336 !important;
     color: #F7F7FC !important;
 }
 [data-baseweb="select"] > div {
-    background: #202536 !important;
-    color: #F7F7FC !important;
-    border-color: #414960 !important;
+    background: #1E2336 !important; color: #F7F7FC !important; border-color: #414960 !important;
 }
 div[data-testid="stForm"] {
-    background: #1C2030;
-    border: 1px solid #373E53;
-    border-radius: 16px;
-    padding: 20px;
+    background: #1A1E31;
+    border: 1px solid #343C58;
+    border-radius: 18px;
+    padding: 22px;
 }
-hr { border-color: #363B4D; }
-.block-container {
-    max-width: 860px;
-    width: 100%;
-    padding: 2.6rem 1.5rem 3rem 1.5rem;
-    margin-left: auto;
-    margin-right: auto;
+hr { border-color: #2E3550; }
+[data-baseweb="input"], [data-baseweb="base-input"], [data-baseweb="input"] input {
+    background-color: #1E2336 !important;
 }
-.main .block-container h1,
-.main .block-container h2,
-.main .block-container h3 {
-    text-align: center;
+.stTextInput input::placeholder, .stNumberInput input::placeholder,
+.stTextArea textarea::placeholder, [data-baseweb="select"] input::placeholder {
+    color: #7C86A6 !important; opacity: 1 !important; font-style: italic; font-weight: 400;
 }
-.main .block-container [data-testid="stCaptionContainer"] {
-    text-align: center;
+.stTextInput input:not(:placeholder-shown), .stNumberInput input:not(:placeholder-shown) {
+    color: #8CF2C0 !important; font-weight: 700 !important; font-style: normal;
 }
-.main .block-container div[data-testid="stProgressBar"] {
-    max-width: 760px;
-    margin-left: auto;
-    margin-right: auto;
+
+/* ---------- radio choices ---------- */
+div[role="radiogroup"] label p { color: #F4F5FA !important; font-size: 15px; }
+div[role="radiogroup"] label[data-baseweb="radio"] {
+    background: #1E2336; border: 1px solid #414960; border-radius: 10px;
+    padding: 6px 14px; margin-right: 6px;
 }
-.main .block-container div[data-testid="stForm"] {
-    max-width: 760px;
-    margin-left: auto;
-    margin-right: auto;
+div[role="radiogroup"] label[data-baseweb="radio"]:has(input:checked) {
+    border-color: #6FE3B0; background: #1B3A33;
 }
-.app-main-title {
-    text-align: center;
-    display: block;
-    position: relative;
-    overflow: visible;
-    font-size: 27px;
-    font-weight: 800;
-    line-height: 1.5;
-    letter-spacing: 1px;
-    color: #A998FF;
-    padding: 6px 0 2px 0;
-    margin: 0 0 4px 0;
+div[role="radiogroup"] label[data-baseweb="radio"]:has(input:checked) p {
+    color: #8CF2C0 !important; font-weight: 700;
 }
-.app-main-subtitle {
-    text-align: center;
-    color: #AAB2C8;
-    font-size: 10px;
-    letter-spacing: 2px;
-    line-height: 1.6;
-    margin-bottom: 22px;
+/* sidebar menu: vertical list */
+[data-testid="stSidebar"] div[role="radiogroup"] { gap: 4px; }
+[data-testid="stSidebar"] div[role="radiogroup"] label[data-baseweb="radio"] {
+    width: 100%; margin-right: 0; border: 1px solid transparent; background: transparent;
+    padding: 9px 12px;
 }
-.page-heading {
-    text-align: center;
-    margin: 0 auto 8px auto;
+[data-testid="stSidebar"] div[role="radiogroup"] label[data-baseweb="radio"]:hover { background: #222844; }
+[data-testid="stSidebar"] div[role="radiogroup"] label[data-baseweb="radio"]:has(input:checked) {
+    background: linear-gradient(90deg,#3A2F7A,#262B48); border-color: #5B4DB8;
 }
-.page-heading p {
-    color: #AAB2C8;
-    font-size: 13px;
-    margin-top: 4px;
-}
-.brand-title { font-size: 22px; font-weight: 800; letter-spacing: .3px; }
-.brand-sub { font-size: 10px; color: #9DA9C8; letter-spacing: 1.4px; }
-.page-kicker { color: #A9B6D4; font-size: 11px; font-weight: 800; letter-spacing: 1.6px; }
-.hero {
-    background: linear-gradient(115deg,#242A42 0%,#30265A 58%,#382B69 100%);
-    border: 1px solid #4B4775;
-    border-radius: 19px;
-    padding: 27px 30px;
-    margin: 12px 0 20px 0;
-}
-.hero h2 { margin: 8px 0 8px 0; font-size: 27px; }
-.hero p { color: #C7CBE0; margin-bottom: 0; }
-.panel {
-    background: #1D2231;
-    border: 1px solid #363E54;
-    border-radius: 16px;
-    padding: 18px 20px;
-    margin-bottom: 14px;
-}
-.panel-title { color: #F4F5FA; font-weight: 750; font-size: 16px; margin-bottom: 4px; }
-.muted { color: #AAB2C8; font-size: 12px; }
-.status-pill {
-    display: inline-block; padding: 7px 12px; border-radius: 20px;
-    background: #174C3C; color: #A8F0D0; font-size: 10px;
-    font-weight: 800; letter-spacing: .6px;
-}
-.status-warn { background: #5B4320; color: #FFE0A0; }
-.status-risk { background: #5B2933; color: #FFC0C9; }
-.small-stat { color:#AEB7D0; font-size:11px; font-weight:700; letter-spacing:.8px; }
-.big-stat { color:white; font-size:27px; font-weight:800; margin-top:5px; }
+[data-testid="stSidebar"] div[role="radiogroup"] label[data-baseweb="radio"]:has(input:checked) p { color: #FFFFFF !important; }
+[data-testid="stSidebar"] div[role="radiogroup"] label > div:first-child { display: none; }
+
+/* ---------- layout ---------- */
+.block-container { max-width: 1180px; width: 100%; padding: 2rem 2rem 3rem 2rem; }
+.main .block-container div[data-testid="stForm"] { max-width: 780px; margin-left: auto; margin-right: auto; }
+.main .block-container div[data-testid="stProgressBar"] { max-width: 780px; margin-left: auto; margin-right: auto; }
 div[data-testid="stProgressBar"] > div > div { background-color: #8069F2; }
 
-/* Compact centered workspace */
-.main .block-container > div {
-    max-width: 100%;
+/* ---------- page header ---------- */
+.page-top { display:flex; align-items:center; gap:10px; margin-bottom: 6px; }
+.page-top .dot { width:9px; height:9px; border-radius:50%; background:#6FE3B0; box-shadow:0 0 12px #6FE3B0; }
+.page-top .brand { font-family:'Sora',sans-serif; font-weight:700; font-size:13px; color:#A998FF; letter-spacing:.5px; }
+.page-title { font-family:'Sora',sans-serif; font-size:34px; font-weight:800; line-height:1.15; margin:0;
+    background: linear-gradient(90deg,#FFFFFF,#C9C0FF); -webkit-background-clip:text; background-clip:text; color:transparent; }
+.page-sub { color:#AAB2C8; font-size:14px; margin:6px 0 0 0; }
+
+.brand-title { font-family:'Sora',sans-serif; font-size:20px; font-weight:800; letter-spacing:.2px; }
+.brand-sub { font-size:11px; color:#9DA9C8; }
+.small-stat { color:#AEB7D0; font-size:12px; font-weight:700; margin: 6px 0 4px 0; }
+.page-kicker { color:#B7B0F5; font-size:12px; font-weight:700; }
+.muted { color:#AAB2C8; font-size:12.5px; }
+
+/* ---------- hero ---------- */
+.hero {
+    position:relative; overflow:hidden;
+    background: linear-gradient(120deg,#1D2240 0%,#2A2160 58%,#3B2B78 100%);
+    border:1px solid #4B4775; border-radius:22px; padding:28px 32px; margin:14px 0 22px 0;
 }
-.main .block-container h1 {
-    line-height: 1.35 !important;
-    padding-top: 4px;
-    overflow: visible;
+.hero::after {
+    content:""; position:absolute; right:-90px; top:-90px; width:300px; height:300px;
+    background: radial-gradient(circle, rgba(128,105,242,0.45), transparent 70%); pointer-events:none;
 }
-.main .block-container h2,
-.main .block-container h3 {
-    line-height: 1.35 !important;
+.hero h2 { margin:8px 0 8px 0; font-size:28px; }
+.hero p { color:#C7CBE0; margin-bottom:0; max-width:560px; }
+.hero-row { display:flex; justify-content:space-between; align-items:center; gap:24px; flex-wrap:wrap; position:relative; z-index:1; }
+
+/* ---------- crash safety rating ---------- */
+.rating-card {
+    background: rgba(15,18,32,0.55); border:1px solid #5A5490; border-radius:16px;
+    padding:14px 20px; text-align:center; min-width:230px;
 }
-.main .block-container div[data-testid="stNumberInput"],
-.main .block-container div[data-testid="stTextInput"],
-.main .block-container div[data-testid="stSelectbox"],
-.main .block-container div[data-testid="stSlider"] {
-    max-width: 100%;
+.rating-label { font-size:11px; color:#B7B0F5; font-weight:700; letter-spacing:.8px; }
+.stars { font-size:34px; letter-spacing:4px; line-height:1.2; }
+.stars .on { color:#FFC46B; text-shadow:0 0 14px rgba(255,196,107,.55); }
+.stars .off { color:#3C4160; }
+.rating-sub { font-size:12.5px; color:#D9DCE8; margin-top:2px; }
+
+/* ---------- panels ---------- */
+.panel {
+    background:#1A1F32; border:1px solid #343C58; border-radius:16px; padding:16px 20px; margin-bottom:12px;
 }
+.section-title { font-family:'Sora',sans-serif; color:#F4F5FA; font-weight:700; font-size:17px; margin:14px 0 2px 0; }
+
+/* ---------- survival ring ---------- */
+.ring-wrap { padding: 6px 0 10px 0; }
+.ring {
+    width:176px; height:176px; border-radius:50%; margin:0 auto; display:grid; place-items:center;
+    background: conic-gradient(var(--c) calc(var(--p) * 1%), #2A3046 0);
+}
+.ring-in {
+    width:140px; height:140px; border-radius:50%; background:#1A1F32;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+}
+.ring-in b { font-family:'Sora',sans-serif; font-size:34px; color:#fff; line-height:1; }
+.ring-in span { font-size:11.5px; color:#AAB2C8; margin-top:6px; text-align:center; padding:0 12px; }
+
+/* ---------- insights ---------- */
+.insight-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:12px; margin: 8px 0 18px 0; }
+.insight {
+    background:#1A1F32; border:1px solid #343C58; border-left:4px solid #8069F2;
+    border-radius:14px; padding:14px 16px;
+}
+.insight.good { border-left-color:#6FE3B0; }
+.insight.warn { border-left-color:#FFC46B; }
+.insight.risk { border-left-color:#FF6B81; }
+.insight .t { font-weight:700; color:#F4F5FA; margin-bottom:3px; }
+.insight .b { color:#C4C9D9; font-size:13.5px; line-height:1.5; }
+
+/* ---------- callout ---------- */
+.callout {
+    background:linear-gradient(120deg,#2A2250,#1E2340); border:1px solid #5B4DB8; border-radius:16px;
+    padding:16px 20px; margin: 10px 0 16px 0;
+}
+.callout .t { font-family:'Sora',sans-serif; font-weight:700; font-size:16px; color:#fff; }
+.callout .b { color:#D2D6EA; font-size:14px; margin-top:4px; }
+
+/* ---------- tags ---------- */
+.status-pill { display:inline-block; padding:6px 12px; border-radius:20px; background:#174C3C; color:#A8F0D0; font-size:11px; font-weight:700; }
+.status-warn { background:#5B4320; color:#FFE0A0; }
+.status-risk { background:#5B2933; color:#FFC0C9; }
+.input-legend { text-align:center; font-size:12px; color:#AAB2C8; margin:2px 0 10px 0; }
+
 @media (max-width: 900px) {
-    .block-container {
-        max-width: 100%;
-        padding: 1.5rem 1rem 2rem 1rem;
-    }
+    .block-container { padding: 1.2rem 1rem 2rem 1rem; }
+    .page-title { font-size:26px; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .stButton > button, .stDownloadButton > button { transition: none; }
 }
 </style>
 """, unsafe_allow_html=True)
 
 
+# -------------------------- SMALL HELPERS --------------------------
+
+def H(markup):
+    """Render HTML without blank lines / indentation (Markdown-safe)."""
+    flat = " ".join(line.strip() for line in markup.splitlines() if line.strip())
+    st.markdown(flat, unsafe_allow_html=True)
+
+
+def money(value):
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return "—"
+    return f"₹{v:,.0f}" if abs(v) >= 1000 else f"₹{v:,.2f}"
+
+
+def money_short(value):
+    """Indian-style compact money: ₹1.2L, ₹3.5Cr."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return "—"
+    sign = "-" if v < 0 else ""
+    a = abs(v)
+    if a >= 1e7:
+        return f"{sign}₹{a / 1e7:.2f}Cr"
+    if a >= 1e5:
+        return f"{sign}₹{a / 1e5:.2f}L"
+    if a >= 1e3:
+        return f"{sign}₹{a / 1e3:.1f}K"
+    return f"{sign}₹{a:,.0f}"
+
+
+def style_chart(chart, height=320):
+    return (
+        chart.properties(height=height, background="rgba(0,0,0,0)")
+        .configure_axis(labelColor=MUTED, titleColor=MUTED, gridColor=GRID, domainColor=GRID, tickColor=GRID)
+        .configure_legend(labelColor="#D9DCE8", titleColor=MUTED, orient="top")
+        .configure_view(strokeWidth=0)
+    )
+
+
+def show_chart(chart):
+    try:
+        st.altair_chart(chart, theme=None, width="stretch")
+    except TypeError:
+        st.altair_chart(chart, theme=None, use_container_width=True)
+
+
+def ring_html(pct, label):
+    pct = max(0.0, min(100.0, float(pct)))
+    color = MINT if pct >= 75 else AMBER if pct >= 50 else RED
+    return (
+        f'<div class="ring-wrap"><div class="ring" style="--p:{pct:.1f};--c:{color}">'
+        f'<div class="ring-in"><b>{pct:.0f}%</b><span>{escape(label)}</span></div></div></div>'
+    )
+
+
+def stars_html(n):
+    return "".join(f'<span class="{"on" if i < n else "off"}">★</span>' for i in range(5))
+
+
+def section(title, sub=None):
+    H(f'<div class="section-title">{title}</div>' + (f'<div class="muted">{sub}</div>' if sub else ""))
+
+
 # -------------------------- DATABASE --------------------------
+# Uses Supabase (online Postgres) when DATABASE_URL is set in Streamlit
+# Secrets. Otherwise falls back to a local SQLite file (for testing only).
 
-def db():
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
+@st.cache_resource
+def get_engine():
+    """Use Supabase (online) if DATABASE_URL is set, otherwise a local SQLite file."""
+    try:
+        url = st.secrets["DATABASE_URL"]
+    except Exception:
+        url = "sqlite:///crashtest_ai.db"
+    if url.startswith("postgres://"):
+        url = url.replace("postgres://", "postgresql://", 1)
+    return create_engine(url, pool_pre_ping=True)
 
 
+@st.cache_resource
 def init_db():
-    conn = db()
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            email TEXT UNIQUE NOT NULL,
-            password_hash TEXT NOT NULL,
-            created_at TEXT NOT NULL
-        )
-    """)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS workspaces (
-            user_id INTEGER PRIMARY KEY,
-            details TEXT NOT NULL,
-            results TEXT,
-            updated_at TEXT NOT NULL,
-            FOREIGN KEY(user_id) REFERENCES users(id)
-        )
-    """)
-    conn.commit()
-    conn.close()
+    engine = get_engine()
+    pk = "SERIAL PRIMARY KEY" if engine.dialect.name == "postgresql" else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    with engine.begin() as conn:
+        conn.execute(text(f"""
+            CREATE TABLE IF NOT EXISTS users (
+                id {pk},
+                email TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """))
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS workspaces (
+                user_id INTEGER PRIMARY KEY,
+                details TEXT NOT NULL,
+                results TEXT,
+                updated_at TEXT NOT NULL
+            )
+        """))
+    return True
 
 
 def hash_password(password, salt=None):
@@ -267,31 +390,57 @@ def verify_password(password, stored):
 
 
 def default_details():
+    """No pre-filled business assumptions: users must enter their own data."""
     return {
-        "name": "My Startup",
-        "type": "Cafe",
-        "investment": 500000,
-        "price": 200,
-        "customers": 1000,
-        "rent": 30000,
-        "expenses": 20000,
-        "marketing": 10000,
-        "months": 12,
+        "name": "",
+        "type": "",
+        "location": "",
+        "investment": None,
+        "working_capital": None,
+        "price": None,
+        "customers": None,
+        "cogs_pct": None,
+        "rent": None,
+        "salary": None,
+        "expenses": None,
+        "marketing": None,
+        "months": None,
         "runs": 1000,
+        "demand_volatility_pct": None,
+        "monthly_growth_pct": None,
+        "cost_inflation_pct": None,
+        "downturn_probability_pct": None,
+        "downturn_drop_min_pct": None,
+        "downturn_drop_max_pct": None,
+        "downturn_duration_min": None,
+        "downturn_duration_max": None,
+        "emergency_probability_pct": None,
+        "emergency_min": None,
+        "emergency_max": None,
+        "rent_shock_probability_pct": None,
+        "rent_increase_pct": None,
     }
 
 
 def load_workspace(user_id):
-    conn = db()
-    row = conn.execute(
-        "SELECT details, results FROM workspaces WHERE user_id=?",
-        (user_id,)
-    ).fetchone()
-    conn.close()
+    with get_engine().connect() as conn:
+        row = conn.execute(
+            text("SELECT details, results FROM workspaces WHERE user_id=:uid"),
+            {"uid": user_id},
+        ).mappings().first()
     if not row:
         return default_details(), None
     try:
-        details = json.loads(row["details"])
+        stored_details = json.loads(row["details"]) or {}
+        if not isinstance(stored_details, dict):
+            return default_details(), None
+
+        # Migrate older workspaces safely.
+        details = default_details()
+        details.update(stored_details)
+        if not details.get("type"):
+            details["type"] = stored_details.get("category", "")
+
         results = json.loads(row["results"]) if row["results"] else None
         return details, results
     except (TypeError, json.JSONDecodeError):
@@ -301,22 +450,21 @@ def load_workspace(user_id):
 def save_workspace():
     if not st.session_state.get("logged_in"):
         return
-    conn = db()
-    conn.execute("""
-        INSERT INTO workspaces(user_id, details, results, updated_at)
-        VALUES(?,?,?,?)
-        ON CONFLICT(user_id) DO UPDATE SET
-            details=excluded.details,
-            results=excluded.results,
-            updated_at=excluded.updated_at
-    """, (
-        st.session_state.user_id,
-        json.dumps(st.session_state.details),
-        json.dumps(st.session_state.results) if st.session_state.results else None,
-        datetime.now().isoformat(timespec="seconds"),
-    ))
-    conn.commit()
-    conn.close()
+    results = st.session_state.results
+    with get_engine().begin() as conn:
+        conn.execute(text("""
+            INSERT INTO workspaces(user_id, details, results, updated_at)
+            VALUES(:uid, :details, :results, :updated)
+            ON CONFLICT(user_id) DO UPDATE SET
+                details=excluded.details,
+                results=excluded.results,
+                updated_at=excluded.updated_at
+        """), {
+            "uid": st.session_state.user_id,
+            "details": json.dumps(st.session_state.details, default=float),
+            "results": json.dumps(results, default=float) if results else None,
+            "updated": datetime.now().isoformat(timespec="seconds"),
+        })
 
 
 init_db()
@@ -359,28 +507,25 @@ def create_account(email, password, confirm):
         return False, "Password must be at least 8 characters."
     if password != confirm:
         return False, "Passwords do not match."
-    conn = db()
     try:
-        conn.execute(
-            "INSERT INTO users(email,password_hash,created_at) VALUES(?,?,?)",
-            (email, hash_password(password), datetime.now().isoformat(timespec="seconds"))
-        )
-        conn.commit()
+        with get_engine().begin() as conn:
+            conn.execute(
+                text("INSERT INTO users(email,password_hash,created_at) VALUES(:e,:p,:c)"),
+                {"e": email, "p": hash_password(password),
+                 "c": datetime.now().isoformat(timespec="seconds")},
+            )
         return True, "Account created. Please log in."
-    except sqlite3.IntegrityError:
-        return False, "This email is already registered."
-    finally:
-        conn.close()
+    except IntegrityError:
+        return False, "This email is already registered. Please log in."
 
 
 def login(email, password):
     email = email.strip().lower()
-    conn = db()
-    row = conn.execute(
-        "SELECT id,email,password_hash FROM users WHERE email=?",
-        (email,)
-    ).fetchone()
-    conn.close()
+    with get_engine().connect() as conn:
+        row = conn.execute(
+            text("SELECT id, email, password_hash FROM users WHERE email=:e"),
+            {"e": email},
+        ).mappings().first()
     if row and verify_password(password, row["password_hash"]):
         details, results = load_workspace(row["id"])
         st.session_state.logged_in = True
@@ -389,25 +534,28 @@ def login(email, password):
         st.session_state.details = details
         st.session_state.results = results
         st.session_state.onboarding_step = 0
-        st.session_state.page_to_set = (
-            "Overview" if results else "Setup"
-        )
+        st.session_state.page_to_set = "Overview" if results else "Setup"
         return True
     return False
 
 
 def auth_page():
-    st.markdown("<br><br>", unsafe_allow_html=True)
-    left, center, right = st.columns([1, 1.15, 1])
+    st.markdown("<br>", unsafe_allow_html=True)
+    left, center, right = st.columns([1, 1.25, 1])
     with center:
-        st.markdown("""
-        <div style="text-align:center;margin-bottom:24px">
-          <div style="font-size:48px">📊</div>
-          <div style="font-size:32px;font-weight:800;color:#A998FF">CRASHTEST AI</div>
-          <div style="color:#AAB2C8;font-size:13px">BUSINESS INTELLIGENCE PLATFORM</div>
-          <p style="color:#C4C9D9;margin-top:15px">Stress-test your business idea before you invest.</p>
+        H("""
+        <div style="text-align:center;margin-bottom:22px">
+          <div style="font-size:46px">📊</div>
+          <div class="display" style="font-size:34px;font-weight:800;color:#B7A9FF">CRASHTEST AI</div>
+          <div style="color:#AAB2C8;font-size:13px;margin-top:2px">Business intelligence platform</div>
+          <p style="color:#C4C9D9;margin-top:14px">Crash-test your business idea on paper before it costs you real money.</p>
+          <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:6px">
+            <span class="status-pill">★ Crash Safety Rating</span>
+            <span class="status-pill">💥 Stress Lab</span>
+            <span class="status-pill">🛟 Rescue Plan</span>
+          </div>
         </div>
-        """, unsafe_allow_html=True)
+        """)
         tab_login, tab_register = st.tabs(["Login", "Create account"])
         with tab_login:
             with st.form("login_form"):
@@ -429,463 +577,843 @@ def auth_page():
                 (st.success if ok else st.error)(message)
 
 
+# -------------------------- INPUT VALIDATION --------------------------
+
+def validate_business_details(details):
+    """Validate all user-entered assumptions before running Monte Carlo."""
+    if not isinstance(details, dict):
+        return False, "Business details are missing."
+
+    required = [
+        "investment", "working_capital", "price", "customers", "cogs_pct",
+        "rent", "salary", "expenses", "marketing", "months", "runs",
+        "demand_volatility_pct", "monthly_growth_pct", "cost_inflation_pct",
+        "downturn_probability_pct", "downturn_drop_min_pct",
+        "downturn_drop_max_pct", "downturn_duration_min",
+        "downturn_duration_max", "emergency_probability_pct",
+        "emergency_min", "emergency_max", "rent_shock_probability_pct",
+        "rent_increase_pct"
+    ]
+
+    missing = [key for key in required if details.get(key) is None]
+    if missing:
+        return False, "Please complete every financial and risk input before running the assessment."
+
+    try:
+        values = {key: float(details[key]) for key in required}
+    except (TypeError, ValueError):
+        return False, "All financial and risk inputs must be valid numbers."
+
+    if not all(np.isfinite(value) for value in values.values()):
+        return False, "Inputs must contain finite numbers only."
+
+    non_negative = [
+        "investment", "working_capital", "price", "customers", "rent",
+        "salary", "expenses", "marketing", "demand_volatility_pct",
+        "cost_inflation_pct", "downturn_drop_min_pct",
+        "downturn_drop_max_pct", "emergency_min", "emergency_max",
+        "rent_increase_pct"
+    ]
+    if any(values[key] < 0 for key in non_negative):
+        return False, "Financial amounts and non-negative percentages cannot be below zero."
+
+    if values["price"] <= 0:
+        return False, "Average selling price must be greater than zero."
+    if values["working_capital"] <= 0:
+        return False, "Working capital must be greater than zero."
+    if not 0 <= values["cogs_pct"] < 100:
+        return False, "Direct variable cost must be between 0% and 99.99%."
+    if values["monthly_growth_pct"] <= -100:
+        return False, "Monthly customer growth must be greater than -100%."
+    if not 0 <= values["cost_inflation_pct"] <= 100:
+        return False, "Monthly cost inflation must be between 0% and 100%."
+    if values["demand_volatility_pct"] > 300:
+        return False, "Demand volatility above 300% is not supported; check your estimate."
+
+    probability_fields = [
+        "downturn_probability_pct", "emergency_probability_pct",
+        "rent_shock_probability_pct"
+    ]
+    if any(not 0 <= values[key] <= 100 for key in probability_fields):
+        return False, "Risk probabilities must be between 0% and 100%."
+
+    if values["downturn_drop_min_pct"] > 100 or values["downturn_drop_max_pct"] > 100:
+        return False, "Downturn demand drops cannot exceed 100%."
+    if values["downturn_drop_min_pct"] > values["downturn_drop_max_pct"]:
+        return False, "Minimum downturn drop cannot exceed maximum downturn drop."
+    if values["emergency_min"] > values["emergency_max"]:
+        return False, "Minimum unexpected expense cannot exceed maximum expense."
+    if values["downturn_duration_min"] < 1 or values["downturn_duration_max"] < 1:
+        return False, "Downturn duration must be at least one month."
+    if values["downturn_duration_min"] > values["downturn_duration_max"]:
+        return False, "Minimum downturn duration cannot exceed maximum duration."
+
+    if int(values["months"]) not in [3, 6, 12, 18, 24, 36, 60]:
+        return False, "Choose a supported forecast period."
+    if int(values["runs"]) not in [100, 500, 1000, 2000, 5000, 10000]:
+        return False, "Choose a supported number of Monte Carlo runs."
+
+    return True, "Inputs validated successfully."
+
+
 # -------------------------- SIMULATION ENGINE --------------------------
 
-MODEL_VERSION = 2
+MODEL_VERSION = 5
+DEFAULT_SEED = 42
 
-def simulate_business(details, seed=42):
+
+def simulate_business(details, seed=DEFAULT_SEED):
     """
-    Monte Carlo business simulation with:
-    - Random demand variation
-    - Severe market downturns
-    - Prolonged customer losses
-    - Unexpected operating cost increases
-    - Rent shocks
-    - Monthly cost inflation
-    - Real cash depletion and survival calculations
+    Monte Carlo simulation using startup-specific user inputs.
+
+    Every random component (demand, downturns, rent shocks, emergencies) has its
+    own random stream derived from the seed. This gives "common random numbers":
+    when one assumption is changed (stress test, what-if, rescue plan) the
+    other random draws stay identical, so differences between scenarios come
+    from the change itself rather than from sampling noise.
+
+    The probabilities describe simulated scenarios, not guaranteed outcomes.
+    Raises ValueError if any required input is missing or invalid.
     """
+    valid, message = validate_business_details(details)
+    if not valid:
+        raise ValueError(message)
 
-    rng = np.random.default_rng(seed)
+    seed = None if seed is None else int(seed)
+    streams = np.random.SeedSequence(seed).spawn(5)
+    g_demand, g_down, g_rent, g_emerg, g_sample = [np.random.default_rng(s) for s in streams]
 
-    runs = max(100, int(details["runs"]))
-    months = max(3, int(details["months"]))
+    runs = int(details["runs"])
+    months = int(details["months"])
+    month_no = np.arange(1, months + 1)
+    idx = np.arange(months)[None, :]
 
-    cogs = COGS_RATES[details["type"]]
-
-    investment = float(details["investment"])
+    starting_cash = float(details["working_capital"])
     price = float(details["price"])
     customers = float(details["customers"])
+    cogs_rate = float(details["cogs_pct"]) / 100
+    investment = float(details["investment"])
+
     rent = float(details["rent"])
-    expenses = float(details["expenses"])
-    marketing = float(details["marketing"])
+    fixed_monthly_cost = rent + float(details["salary"]) + float(details["expenses"]) + float(details["marketing"])
 
-    month_no = np.arange(1, months + 1)
+    demand_volatility = float(details["demand_volatility_pct"]) / 100
+    monthly_growth = float(details["monthly_growth_pct"]) / 100
+    inflation = float(details["cost_inflation_pct"]) / 100
 
-    # -------------------------------------------------
-    # 1. INITIAL WORKING CAPITAL
-    # -------------------------------------------------
+    downturn_probability = float(details["downturn_probability_pct"]) / 100
+    downturn_min = float(details["downturn_drop_min_pct"]) / 100
+    downturn_max = float(details["downturn_drop_max_pct"]) / 100
+    dur_min = int(details["downturn_duration_min"])
+    dur_max = int(details["downturn_duration_max"])
 
-    # Assume 60% of investment is committed to setup/assets.
-    # Remaining 40% is available for operating cash.
-    starting_cash = investment * 0.40
+    emergency_probability = float(details["emergency_probability_pct"]) / 100
+    emergency_min = float(details["emergency_min"])
+    emergency_max = float(details["emergency_max"])
 
-    # -------------------------------------------------
-    # 2. BASELINE CUSTOMER DEMAND
-    # -------------------------------------------------
+    rent_shock_probability = float(details["rent_shock_probability_pct"]) / 100
+    rent_increase = float(details["rent_increase_pct"]) / 100
 
-    demand_factor = np.clip(
-        rng.normal(1.0, 0.25, runs),
-        0.20,
-        1.80
+    # 1. Customer demand: growth trend + random monthly noise
+    demand_noise = g_demand.normal(0, demand_volatility, size=(runs, months))
+    growth_factor = np.power(1 + monthly_growth, month_no)
+    customer_paths = np.maximum(customers * growth_factor[None, :] * (1 + demand_noise), 0)
+
+    # 2. Market downturns (vectorised)
+    downturn_flags = g_down.random(runs) < downturn_probability
+    d_start = g_down.integers(0, months, runs)
+    d_duration = g_down.integers(dur_min, dur_max + 1, runs)
+    d_drop = g_down.uniform(downturn_min, downturn_max, runs)
+    d_mask = (
+        downturn_flags[:, None]
+        & (idx >= d_start[:, None])
+        & (idx < (d_start + d_duration)[:, None])
     )
+    customer_paths = customer_paths * (1 - d_drop[:, None] * d_mask)
 
-    growth = rng.normal(0.001, 0.035, runs)
-
-    monthly_noise = rng.normal(
-        0,
-        0.13,
-        (runs, months)
-    )
-
-    customer_paths = (
-        customers
-        * demand_factor[:, None]
-        * np.clip(
-            1 + growth[:, None] * month_no,
-            0.20,
-            2.0
-        )
-        * (1 + monthly_noise)
-    )
-
-    customer_paths = np.maximum(customer_paths, 0)
-
-    # -------------------------------------------------
-    # 3. MARKET DOWNTURN SIMULATION
-    # -------------------------------------------------
-
-    # Some scenarios experience a significant demand decline.
-    downturn_flag = rng.random(runs) < 0.25
-
-    downturn_start = rng.integers(
-        1,
-        months + 1,
-        runs
-    )
-
-    downturn_duration = rng.integers(
-        2,
-        min(9, months + 1),
-        runs
-    )
-
-    downturn_severity = rng.uniform(
-        0.20,
-        0.55,
-        runs
-    )
-
-    downturn_multiplier = np.ones((runs, months))
-
-    for i in range(runs):
-
-        if downturn_flag[i]:
-
-            start = downturn_start[i] - 1
-
-            end = min(
-                months,
-                start + downturn_duration[i]
-            )
-
-            downturn_multiplier[i, start:end] = (
-                downturn_severity[i]
-            )
-
-    customer_paths *= downturn_multiplier
-
-    # -------------------------------------------------
-    # 4. REVENUE
-    # -------------------------------------------------
-
+    # 3. Revenue and variable costs
     revenue = customer_paths * price
+    variable_cost = revenue * cogs_rate
 
-    # -------------------------------------------------
-    # 5. VARIABLE COSTS
-    # -------------------------------------------------
+    # 4. Fixed costs with inflation and rent shocks
+    inflation_multiplier = np.power(1 + inflation, month_no)[None, :]
+    rent_flags = g_rent.random(runs) < rent_shock_probability
+    r_start = g_rent.integers(0, months, runs)
+    r_mask = rent_flags[:, None] & (idx >= r_start[:, None])
+    fixed_cost = fixed_monthly_cost * inflation_multiplier + (rent * rent_increase) * r_mask * inflation_multiplier
 
-    cost_factor = np.clip(
-        rng.normal(1.0, 0.12, (runs, months)),
-        0.70,
-        1.70
-    )
+    # 5. Unexpected expenses
+    emergency_flags = g_emerg.random((runs, months)) < emergency_probability
+    emergency_amounts = g_emerg.uniform(emergency_min, emergency_max, size=(runs, months))
+    emergency_cost = emergency_flags * emergency_amounts
 
-    variable_cost = (
-        revenue
-        * cogs
-        * cost_factor
-    )
-
-    # -------------------------------------------------
-    # 6. RENT AND OPERATING COST SHOCKS
-    # -------------------------------------------------
-
-    rent_shock_flag = rng.random(runs) < 0.30
-
-    rent_shock_month = rng.integers(
-        1,
-        months + 1,
-        runs
-    )
-
-    rent_shock_pct = rng.uniform(
-        0.08,
-        0.30,
-        runs
-    )
-
-    rent_paths = np.full(
-        (runs, months),
-        rent
-    )
-
-    rent_paths *= (
-        1
-        + (
-            rent_shock_flag[:, None]
-            & (
-                month_no >= rent_shock_month[:, None]
-            )
-        ) * rent_shock_pct[:, None]
-    )
-
-    # Other operating expenses can increase unexpectedly.
-    expense_shock_flag = rng.random(runs) < 0.25
-
-    expense_shock = rng.uniform(
-        0.10,
-        0.35,
-        runs
-    )
-
-    expense_multiplier = np.ones((runs, months))
-
-    for i in range(runs):
-
-        if expense_shock_flag[i]:
-
-            start = rng.integers(0, months)
-
-            expense_multiplier[i, start:] += (
-                expense_shock[i]
-            )
-
-    # -------------------------------------------------
-    # 7. MONTHLY COST INFLATION
-    # -------------------------------------------------
-
-    inflation_rate = rng.normal(
-        0.005,
-        0.003,
-        (runs, months)
-    )
-
-    inflation_rate = np.clip(
-        inflation_rate,
-        0,
-        0.015
-    )
-
-    inflation_multiplier = np.cumprod(
-        1 + inflation_rate,
-        axis=1
-    )
-
-    fixed_cost = (
-        rent_paths
-        + expenses * expense_multiplier
-        + marketing
-    ) * inflation_multiplier
-
-    # -------------------------------------------------
-    # 8. UNEXPECTED EMERGENCY EXPENSES
-    # -------------------------------------------------
-
-    emergency_flag = rng.random((runs, months)) < 0.025
-
-    emergency_amount = rng.uniform(
-        10000,
-        60000,
-        (runs, months)
-    )
-
-    emergency_cost = (
-        emergency_flag * emergency_amount
-    )
-
-    # -------------------------------------------------
-    # 9. CALCULATE PROFIT
-    # -------------------------------------------------
-
-    total_cost = (
-        variable_cost
-        + fixed_cost
-        + emergency_cost
-    )
-
+    # 6. Profit and cash
+    total_cost = variable_cost + fixed_cost + emergency_cost
     profit = revenue - total_cost
+    cumulative_profit = np.cumsum(profit, axis=1)
+    cash_paths = np.column_stack([np.full(runs, starting_cash), starting_cash + cumulative_profit])
 
-    # -------------------------------------------------
-    # 10. CASH FLOW
-    # -------------------------------------------------
+    # 7. Outcomes
+    ruin = cash_paths < 0
+    failed_mask = ruin.any(axis=1)
+    survival_flags = ~failed_mask
+    survived = int(survival_flags.sum())
+    failed = runs - survived
 
-    cash = np.column_stack([
-        np.full(runs, starting_cash),
-        starting_cash + np.cumsum(profit, axis=1)
-    ])
+    first_fail = np.argmax(ruin, axis=1)                 # month index of first cash-out
+    fail_months = first_fail[failed_mask]
+    fail_counts = np.bincount(fail_months, minlength=months + 1)[1:months + 1]
+    cum_failure = (np.cumsum(fail_counts) / runs * 100).tolist()
 
-    # -------------------------------------------------
-    # 11. SURVIVAL AND FAILURE CALCULATION
-    # -------------------------------------------------
+    final_cash = cash_paths[:, -1]
+    p = survived / runs
+    z = 1.96
+    denominator = 1 + (z ** 2 / runs)
+    centre = (p + (z ** 2 / (2 * runs))) / denominator
+    margin = z * np.sqrt((p * (1 - p) / runs) + (z ** 2 / (4 * runs ** 2))) / denominator
 
-    # A scenario fails if cash becomes negative
-    # at any point during the forecast.
+    counts, edges = np.histogram(final_cash, bins=20)
 
-    survival = np.all(cash >= 0, axis=1)
+    sample_n = min(runs, 150)
+    sample_idx = g_sample.choice(runs, size=sample_n, replace=False)
 
-    survived = int(np.sum(survival))
-    failed = int(runs - survived)
-
-    survival_probability = (
-        survived / runs
-    ) * 100
-
-    failure_probability = (
-        failed / runs
-    ) * 100
-
-    # -------------------------------------------------
-    # 12. BEST, MEDIAN AND WORST SCENARIOS
-    # -------------------------------------------------
-
-    final_cash = cash[:, -1]
-
-    order = np.argsort(final_cash)
-
-    worst_index = order[
-        int(0.10 * (runs - 1))
-    ]
-
-    median_index = order[
-        int(0.50 * (runs - 1))
-    ]
-
-    best_index = order[
-        int(0.90 * (runs - 1))
-    ]
-
-    worst = cash[worst_index]
-    realistic = cash[median_index]
-    best = cash[best_index]
-
-    # -------------------------------------------------
-    # 13. RETURN RESULTS
-    # -------------------------------------------------
+    worst = np.percentile(cash_paths, 10, axis=0)
+    realistic = np.percentile(cash_paths, 50, axis=0)
+    best = np.percentile(cash_paths, 90, axis=0)
 
     return {
         "model_version": MODEL_VERSION,
+        "seed": seed,
+
+        "probability": float(survival_flags.mean() * 100),
+        "failure_probability": float(failed_mask.mean() * 100),
+        "profitability_probability": float((cumulative_profit[:, -1] > 0).mean() * 100),
+        "break_even_probability": float(np.any(cumulative_profit >= 0, axis=1).mean() * 100),
+        "payback_probability": float((cumulative_profit[:, -1] >= investment).mean() * 100),
+
+        "confidence_low": float(max(0, (centre - margin) * 100)),
+        "confidence_high": float(min(100, (centre + margin) * 100)),
+
+        "survived": survived,
+        "failed": failed,
+
+        "median_failure_month": float(np.median(fail_months)) if len(fail_months) else None,
+        "cum_failure": cum_failure,
+
+        "median_cash": float(np.median(final_cash)),
+        "median_revenue": float(np.median(revenue.sum(axis=1))),
+        "median_monthly_profit": float(np.median(profit.mean(axis=1))),
+        "median_total_profit": float(np.median(cumulative_profit[:, -1])),
 
         "worst": worst.tolist(),
         "realistic": realistic.tolist(),
         "best": best.tolist(),
 
-        "probability": float(survival_probability),
-        "failure_probability": float(failure_probability),
+        "monthly_revenue": np.median(revenue, axis=0).tolist(),
+        "monthly_profit": np.median(profit, axis=0).tolist(),
+        "monthly_cost": np.median(total_cost, axis=0).tolist(),
 
-        "survived": survived,
-        "failed": failed,
-
-        "median_cash": float(np.median(final_cash)),
-
-        "median_revenue": float(
-            np.median(np.sum(revenue, axis=1))
-        ),
-
-        "median_monthly_profit": float(
-            np.median(profit)
-        ),
-
-        "monthly_revenue": np.median(
-            revenue, axis=0
-        ).tolist(),
-
-        "monthly_profit": np.median(
-            profit, axis=0
-        ).tolist(),
-
-        "monthly_cost": np.median(
-            total_cost, axis=0
-        ).tolist(),
-
-        "cash_paths": cash.tolist(),
-
-        "profit_paths": profit.tolist(),
-
-        "revenue_paths": revenue.tolist(),
+        "sample_paths": np.round(cash_paths[sample_idx], 0).astype(int).tolist(),
+        "sample_failed": failed_mask[sample_idx].tolist(),
+        "hist_counts": counts.astype(int).tolist(),
+        "hist_edges": edges.tolist(),
 
         "months": months,
-
         "runs": runs,
-
         "starting_cash": starting_cash,
 
-        "downturn_scenarios": int(
-            np.sum(downturn_flag)
-        ),
+        "downturn_scenarios": int(downturn_flags.sum()),
+        "median_total_cost": float(np.median(total_cost.sum(axis=1))),
+        "median_ending_cash": float(np.median(final_cash)),
+        "survival_definition": "Cash balance remains at or above zero at every month-end.",
     }
 
+
+@st.cache_data(show_spinner=False, max_entries=128)
+def _run_cached(details_json, seed):
+    return simulate_business(json.loads(details_json), seed=seed)
+
+
+def run_sim(details, seed=DEFAULT_SEED, **overrides):
+    """Cached simulation of `details` with optional overridden fields."""
+    d = dict(details)
+    d.update(overrides)
+    return _run_cached(json.dumps(d, sort_keys=True, default=float), seed)
+
+
+def details_key(details):
+    return json.dumps(details, sort_keys=True, default=float)
+
+
+# -------------------------- BASE-CASE MATHS --------------------------
+
+def base_metrics(d):
+    """Deterministic month-1 economics (no randomness, no growth)."""
+    revenue = float(d["customers"]) * float(d["price"])
+    variable = revenue * float(d["cogs_pct"]) / 100
+    fixed = float(d["rent"]) + float(d["salary"]) + float(d["expenses"]) + float(d["marketing"])
+    contribution = revenue - variable
+    profit = contribution - fixed
+    unit_contrib = float(d["price"]) * (1 - float(d["cogs_pct"]) / 100)
+    be_customers = fixed / unit_contrib if unit_contrib > 0 else float("inf")
+    customers = float(d["customers"])
+    cushion = (customers - be_customers) / customers * 100 if customers > 0 else -100.0
+    burn = max(0.0, -profit)
+    runway = float(d["working_capital"]) / burn if burn > 0 else None
+    return {
+        "revenue": revenue, "variable": variable, "fixed": fixed,
+        "contribution": contribution, "profit": profit,
+        "margin": contribution / revenue * 100 if revenue else 0.0,
+        "be_customers": be_customers, "cushion": cushion,
+        "burn": burn, "runway": runway,
+        "fixed_share": fixed / revenue * 100 if revenue else 0.0,
+    }
+
+
+# -------------------------- STRESS LAB ENGINE --------------------------
+
+def stress_scenarios(d):
+    """Pre-defined crash tests. Each one overrides some assumptions."""
+    crash = {
+        "downturn_probability_pct": 100,
+        "downturn_drop_min_pct": max(float(d["downturn_drop_min_pct"]), 30),
+        "downturn_drop_max_pct": max(float(d["downturn_drop_max_pct"]), 50),
+        "downturn_duration_min": max(int(d["downturn_duration_min"]), 3),
+        "downturn_duration_max": max(int(d["downturn_duration_max"]), 6),
+    }
+    costs = {
+        "cost_inflation_pct": min(100.0, float(d["cost_inflation_pct"]) + 1.5),
+        "cogs_pct": min(99.99, float(d["cogs_pct"]) + 8),
+        "rent_shock_probability_pct": 100,
+        "rent_increase_pct": min(100.0, max(float(d["rent_increase_pct"]), 25)),
+    }
+    cash = {
+        "emergency_probability_pct": min(100.0, max(float(d["emergency_probability_pct"]) * 3, 15)),
+        "emergency_min": float(d["emergency_min"]) * 2,
+        "emergency_max": float(d["emergency_max"]) * 2,
+    }
+    slow = {"customers": float(d["customers"]) * 0.8}
+    storm = {**crash, **costs, **cash, "customers": float(d["customers"]) * 0.9}
+    return [
+        {"name": "Slow start", "icon": "🐢", "desc": "Customers 20% below your estimate for the whole forecast.", "ov": slow},
+        {"name": "Demand crash", "icon": "📉", "desc": "A downturn is certain: demand falls at least 30–50% for 3–6 months.", "ov": crash},
+        {"name": "Cost surge", "icon": "🔥", "desc": "Variable cost +8 points, inflation +1.5 points a month, rent rise of at least 25% is certain.", "ov": costs},
+        {"name": "Cash emergencies", "icon": "🚑", "desc": "Unexpected expenses are 3× as likely (at least 15% a month) and twice as large.", "ov": cash},
+        {"name": "Perfect storm", "icon": "🌪️", "desc": "Demand crash + cost surge + cash emergencies + customers 10% lower, all together.", "ov": storm},
+    ]
+
+
+def risk_removals():
+    """Counterfactuals: what if a given risk did not exist?"""
+    return [
+        ("Market downturns", {"downturn_probability_pct": 0}),
+        ("Rent increases", {"rent_shock_probability_pct": 0}),
+        ("Unexpected expenses", {"emergency_probability_pct": 0}),
+        ("Demand volatility", {"demand_volatility_pct": 0}),
+        ("Cost inflation", {"cost_inflation_pct": 0}),
+    ]
+
+
+def crash_rating(d, r):
+    """
+    Crash Safety Rating (1-5 stars), a transparent heuristic:
+    score = 40% base survival + 40% survival in the 'Perfect storm' test
+            + 20% probability of ending the forecast in profit.
+    """
+    storm = stress_scenarios(d)[-1]
+    storm_run = run_sim(d, r.get("seed") or DEFAULT_SEED, **storm["ov"])
+    score = 0.4 * r["probability"] + 0.4 * storm_run["probability"] + 0.2 * r["profitability_probability"]
+    if score >= 85:
+        stars, label = 5, "Excellent crash resistance"
+    elif score >= 70:
+        stars, label = 4, "Strong crash resistance"
+    elif score >= 55:
+        stars, label = 3, "Acceptable"
+    elif score >= 40:
+        stars, label = 2, "Fragile"
+    else:
+        stars, label = 1, "High crash risk"
+    return {"stars": stars, "label": label, "score": score, "storm_survival": storm_run["probability"]}
+
+
+def safe_rating(d, r):
+    try:
+        return crash_rating(d, r)
+    except Exception:
+        return None
+
+
+# -------------------------- RESCUE PLAN ENGINE --------------------------
+
+LEVER_DEFS = [
+    ("price", "💰 Raise prices", 0.50),
+    ("customers", "📣 Win more customers", 0.60),
+    ("cogs", "🧾 Cut direct variable cost", 0.40),
+    ("rent", "🏠 Cut rent", 0.60),
+    ("overhead", "✂️ Trim salaries, marketing & other costs", 0.40),
+    ("cash", "🏦 Add working capital", 2.00),
+]
+
+
+def apply_lever(d, key, x, elasticity):
+    """Return field overrides for moving one lever by fraction x."""
+    if key == "price":
+        return {"price": float(d["price"]) * (1 + x),
+                "customers": float(d["customers"]) * max(0.0, 1 - elasticity * x)}
+    if key == "customers":
+        return {"customers": float(d["customers"]) * (1 + x)}
+    if key == "cogs":
+        return {"cogs_pct": float(d["cogs_pct"]) * (1 - x)}
+    if key == "rent":
+        return {"rent": float(d["rent"]) * (1 - x)}
+    if key == "overhead":
+        return {"salary": float(d["salary"]) * (1 - x),
+                "expenses": float(d["expenses"]) * (1 - x),
+                "marketing": float(d["marketing"]) * (1 - x)}
+    if key == "cash":
+        return {"working_capital": float(d["working_capital"]) * (1 + x)}
+    return {}
+
+
+def apply_combo(d, k, elasticity):
+    """Nudge price, customers, variable cost, rent and overheads together by k."""
+    return {
+        "price": float(d["price"]) * (1 + k),
+        "customers": float(d["customers"]) * (1 + k) * max(0.0, 1 - elasticity * k),
+        "cogs_pct": float(d["cogs_pct"]) * (1 - k),
+        "rent": float(d["rent"]) * (1 - k),
+        "salary": float(d["salary"]) * (1 - k),
+        "expenses": float(d["expenses"]) * (1 - k),
+        "marketing": float(d["marketing"]) * (1 - k),
+    }
+
+
+def describe_lever(d, key, x):
+    if x <= 0:
+        return "No change needed"
+    if key == "price":
+        return f"Raise average price by {x * 100:.1f}% (to {money(float(d['price']) * (1 + x))})"
+    if key == "customers":
+        return f"Grow monthly customers by {x * 100:.1f}% (to {float(d['customers']) * (1 + x):,.0f})"
+    if key == "cogs":
+        return f"Lower direct variable cost from {float(d['cogs_pct']):.1f}% to {float(d['cogs_pct']) * (1 - x):.1f}% of revenue"
+    if key == "rent":
+        return f"Cut monthly rent by {x * 100:.1f}% (to {money(float(d['rent']) * (1 - x))})"
+    if key == "overhead":
+        return f"Cut salaries, other expenses and marketing by {x * 100:.1f}%"
+    if key == "cash":
+        return f"Add {money(float(d['working_capital']) * x)} of working capital ({x * 100:.0f}% more)"
+    return ""
+
+
+@st.cache_data(show_spinner=False, max_entries=16)
+def rescue_search(details_json, target, elasticity, seed, runs_cap):
+    """Scan each lever on a grid and report the smallest change reaching the target."""
+    d = json.loads(details_json)
+    d["runs"] = min(int(d["runs"]), int(runs_cap))
+
+    def survival(ov):
+        merged = dict(d)
+        merged.update(ov)
+        return simulate_business(merged, seed=seed)["probability"]
+
+    out = {"base": survival({}), "levers": [], "combo": None}
+    for key, label, mx in LEVER_DEFS:
+        needed, p_needed, p_max = None, None, 0.0
+        for x in np.linspace(0, mx, 21):
+            p = survival(apply_lever(d, key, float(x), elasticity))
+            p_max = max(p_max, p)
+            if needed is None and p >= target:
+                needed, p_needed = float(x), p
+                break
+        out["levers"].append({"key": key, "label": label, "max": mx, "needed": needed,
+                              "p_needed": p_needed, "p_max": p_max})
+
+    combo_curve, combo_needed, combo_p = [], None, None
+    for k in np.linspace(0, 0.30, 21):
+        p = survival(apply_combo(d, float(k), elasticity))
+        combo_curve.append((float(k) * 100, p))
+        if combo_needed is None and p >= target:
+            combo_needed, combo_p = float(k), p
+    out["combo"] = {"curve": combo_curve, "needed": combo_needed, "p": combo_p}
+    return out
+
+
+# -------------------------- INSIGHTS --------------------------
+
+def build_insights(d, r):
+    bm = base_metrics(d)
+    items = []
+
+    if bm["profit"] < 0:
+        runway = f" That is about {bm['runway']:.1f} months of runway on {money(d['working_capital'])}." if bm["runway"] else ""
+        items.append(("🔥", "Losing money from month one", f"At your base inputs you lose about {money(-bm['profit'])} a month before any shocks.{runway}", "risk"))
+    else:
+        items.append(("✅", "Profitable on paper", f"At your base inputs the business earns about {money(bm['profit'])} a month before shocks, with a {bm['margin']:.0f}% contribution margin.", "good"))
+
+    if bm["be_customers"] != float("inf"):
+        if bm["cushion"] >= 0:
+            tone = "good" if bm["cushion"] >= 25 else "warn"
+            items.append(("🧱", "Demand cushion", f"You need {bm['be_customers']:,.0f} customers a month to break even. Your estimate is {bm['cushion']:.0f}% above that, so demand can fall that far before you lose money.", tone))
+        else:
+            items.append(("🧱", "Demand gap", f"You need {bm['be_customers']:,.0f} customers a month to break even, which is {abs(bm['cushion']):.0f}% more than you expect to get.", "risk"))
+    else:
+        items.append(("🧱", "No contribution margin", "Each sale does not cover its own variable cost, so more customers cannot reach break-even. Review price or direct cost.", "risk"))
+
+    if bm["fixed_share"] > 0:
+        tone = "warn" if bm["fixed_share"] >= 60 else "info"
+        items.append(("🏗️", "Fixed-cost weight", f"Rent, salaries, marketing and other fixed costs take {bm['fixed_share']:.0f}% of expected revenue. The higher this is, the more a slow month hurts.", tone))
+
+    if r.get("failed", 0) > 0 and r.get("median_failure_month"):
+        items.append(("⏱️", "When failures happen", f"In scenarios that run out of cash, the typical cash-out is around month {r['median_failure_month']:.0f} of {r['months']}.", "warn"))
+    elif r.get("failed", 0) == 0:
+        items.append(("🛡️", "No cash-outs in this run", f"None of the {r['runs']:,} simulated futures ran out of cash. Try the Stress Lab to see where it breaks.", "good"))
+
+    inv = float(d["investment"])
+    if inv > 0:
+        items.append(("💸", "Investment payback", f"{r['payback_probability']:.0f}% of simulated futures earn back your {money(inv)} investment within {r['months']} months.", "good" if r["payback_probability"] >= 50 else "warn"))
+
+    if bm["profit"] < 0 and float(d["monthly_growth_pct"]) > 0:
+        items.append(("📈", "Plan leans on growth", f"The base month loses money, so your {float(d['monthly_growth_pct']):.1f}% monthly growth assumption has to deliver for the business to turn profitable.", "warn"))
+    return items
+
+
+def insights_html(items):
+    cards = "".join(
+        f'<div class="insight {tone}"><div class="t">{icon} {escape(title)}</div><div class="b">{escape(body)}</div></div>'
+        for icon, title, body, tone in items
+    )
+    return f'<div class="insight-grid">{cards}</div>'
+
+
+# -------------------------- CHART BUILDERS --------------------------
+
+def fan_chart(r, height=340):
+    n = len(r["realistic"])
+    df = pd.DataFrame({"Month": range(n), "Low": r["worst"], "Median": r["realistic"], "High": r["best"]})
+    band = alt.Chart(df).mark_area(opacity=0.28, color=VIOLET).encode(
+        x=alt.X("Month:Q", title="Month"),
+        y=alt.Y("Low:Q", title="Cash (₹)", axis=alt.Axis(format="~s")),
+        y2="High:Q",
+    )
+    line = alt.Chart(df).mark_line(color=MINT, strokeWidth=3).encode(x="Month:Q", y="Median:Q")
+    zero = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(color=RED, strokeDash=[6, 4]).encode(y="y:Q")
+    show_chart(style_chart(band + line + zero, height))
+    st.caption("Violet band: 10th–90th percentile of simulated cash. Green line: median. Red dashed line: zero cash.")
+
+
+def spaghetti_chart(r, height=340):
+    paths = np.array(r["sample_paths"])
+    failed = np.array(r["sample_failed"])
+    n_paths, n_pts = paths.shape
+    df = pd.DataFrame({
+        "Month": np.tile(np.arange(n_pts), n_paths),
+        "Path": np.repeat(np.arange(n_paths), n_pts),
+        "Cash": paths.ravel(),
+        "Outcome": np.repeat(np.where(failed, "Ran out of cash", "Survived"), n_pts),
+    })
+    lines = alt.Chart(df).mark_line(opacity=0.4, strokeWidth=1.2).encode(
+        x=alt.X("Month:Q"),
+        y=alt.Y("Cash:Q", title="Cash (₹)", axis=alt.Axis(format="~s")),
+        detail="Path:N",
+        color=alt.Color("Outcome:N", scale=alt.Scale(domain=["Survived", "Ran out of cash"], range=[MINT, RED])),
+    )
+    zero = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(color="#FFFFFF", strokeDash=[4, 4], opacity=0.6).encode(y="y:Q")
+    show_chart(style_chart(lines + zero, height))
+    st.caption(f"{n_paths} randomly sampled futures out of {r['runs']:,}. Each line is one possible future.")
+
+
+def histogram_chart(r, height=280):
+    edges = r["hist_edges"]
+    df = pd.DataFrame({"Start": edges[:-1], "End": edges[1:], "Paths": r["hist_counts"]})
+    chart = alt.Chart(df).mark_bar().encode(
+        x=alt.X("Start:Q", bin="binned", title="Ending cash (₹)", axis=alt.Axis(format="~s")),
+        x2="End:Q",
+        y=alt.Y("Paths:Q", title="Simulated futures"),
+        color=alt.condition("datum.End <= 0", alt.value(RED), alt.value(VIOLET)),
+    )
+    show_chart(style_chart(chart, height))
+
+
+def danger_curve(r, height=260):
+    df = pd.DataFrame({"Month": range(1, len(r["cum_failure"]) + 1), "Failure": r["cum_failure"]})
+    chart = alt.Chart(df).mark_area(color=RED, opacity=0.35, line={"color": RED}).encode(
+        x=alt.X("Month:Q"),
+        y=alt.Y("Failure:Q", title="Futures out of cash (%)", scale=alt.Scale(domain=[0, 100])),
+    )
+    show_chart(style_chart(chart, height))
+
+
+def hbar(df, y, x, color_cond, domain=None, height=260, title=None):
+    scale = alt.Scale(domain=domain) if domain else alt.Undefined
+    chart = alt.Chart(df).mark_bar(cornerRadiusEnd=4).encode(
+        y=alt.Y(f"{y}:N", sort=None, title=None),
+        x=alt.X(f"{x}:Q", scale=scale, title=title),
+        color=color_cond,
+        tooltip=[y, x],
+    )
+    show_chart(style_chart(chart, height))
 
 
 # -------------------------- SHARED HEADER --------------------------
 
 def page_header(title, subtitle=None):
-    st.markdown(
-        '<div class="app-main-title">CRASHTEST AI</div>'
-        '<div class="app-main-subtitle">BUSINESS INTELLIGENCE</div>',
-        unsafe_allow_html=True
-    )
-    st.markdown(f'<div class="page-heading"><h1>{title}</h1>'
-                f'<p>{subtitle or ""}</p></div>', unsafe_allow_html=True)
+    H(f'<div class="page-top"><span class="dot"></span><span class="brand">CRASHTEST AI</span></div>'
+      f'<h1 class="page-title">{escape(title)}</h1>'
+      f'<p class="page-sub">{escape(subtitle or "")}</p>')
     st.divider()
+
+
+def need_results(r):
+    if r:
+        return True
+    st.warning("Run the business simulation first to unlock this page.")
+    if st.button("Go to Business Setup"):
+        navigate("Setup")
+    return False
 
 
 # -------------------------- ONBOARDING --------------------------
 
+MONTH_OPTIONS = [3, 6, 12, 18, 24, 36, 60]
+RUN_OPTIONS = [100, 500, 1000, 2000, 5000, 10000]
+
+S_PROFILE = "Business profile"
+S_REVENUE = "Revenue and operating costs"
+S_DEMAND = "Demand and cost behaviour"
+S_DOWN = "Market downturn risk"
+S_EMERG = "Unexpected expense risk"
+
+
+def _text_q(key, section, label, hint, help_text=None):
+    return {"key": key, "section": section, "label": label, "kind": "text", "hint": hint, "help": help_text}
+
+
+def _choice_q(key, section, label, options, fmt=str, help_text=None):
+    return {"key": key, "section": section, "label": label, "kind": "choice",
+            "options": options, "fmt": fmt, "help": help_text}
+
+
+def _num_q(key, section, label, lo, hi, hint, whole=False, help_text=None):
+    return {"key": key, "section": section, "label": label, "kind": "number",
+            "lo": lo, "hi": hi, "hint": hint, "whole": whole, "help": help_text}
+
+
+# Questions are grouped into one page per section, in this order.
+SETUP_QUESTIONS = [
+    _text_q("name", S_PROFILE, "What is your startup / business name?", "Your business name"),
+    _choice_q("type", S_PROFILE, "Select your business category", BUSINESS_CATEGORIES),
+    _text_q("location", S_PROFILE, "Where is the business located?", "City, state"),
+    _num_q("investment", S_PROFILE, "Total startup investment (₹)", 0, None, "e.g. 500000"),
+    _num_q("working_capital", S_PROFILE, "Cash available for operations (₹)", 0, None, "e.g. 200000",
+           help_text="Money you can use to run the business. Must be greater than zero."),
+    _choice_q("months", S_PROFILE, "Select the forecast period", MONTH_OPTIONS, fmt=lambda m: f"{m} months"),
+
+    _num_q("price", S_REVENUE, "Average selling price per customer / sale (₹)", 0, None, "e.g. 250"),
+    _num_q("customers", S_REVENUE, "Expected customers / sales per month", 0, None, "e.g. 1200"),
+    _num_q("cogs_pct", S_REVENUE, "Direct variable cost (% of revenue)", 0, 99.99, "e.g. 35",
+           help_text="Cost that rises with each sale (ingredients, materials, packaging). 0 to 99.99."),
+    _num_q("rent", S_REVENUE, "Monthly rent (₹)", 0, None, "e.g. 30000"),
+    _num_q("salary", S_REVENUE, "Monthly employee salaries (₹)", 0, None, "e.g. 60000"),
+    _num_q("expenses", S_REVENUE, "Other monthly operating expenses (₹)", 0, None, "e.g. 15000"),
+    _num_q("marketing", S_REVENUE, "Monthly marketing spend (₹)", 0, None, "e.g. 10000"),
+
+    _num_q("demand_volatility_pct", S_DEMAND, "Monthly demand variation / volatility (%)", 0, 300, "e.g. based on your sales variation",
+           help_text="How much monthly customer numbers typically swing up or down."),
+    _num_q("monthly_growth_pct", S_DEMAND, "Expected monthly customer growth (%)", -99, None, "Can be negative"),
+    _num_q("cost_inflation_pct", S_DEMAND, "Expected monthly operating-cost inflation (%)", 0, 100, "e.g. 0.5"),
+    _choice_q("runs", S_DEMAND, "Number of simulation runs", RUN_OPTIONS, fmt=lambda r: f"{r:,}",
+              help_text="Runs control calculation volume, not your business assumptions. 1,000 is a good start."),
+
+    _num_q("downturn_probability_pct", S_DOWN, "Chance of a market downturn during the forecast (%)", 0, 100, "0 to 100"),
+    _num_q("downturn_drop_min_pct", S_DOWN, "Minimum customer-demand drop during a downturn (%)", 0, 100, "0 to 100"),
+    _num_q("downturn_drop_max_pct", S_DOWN, "Maximum customer-demand drop during a downturn (%)", 0, 100, "0 to 100"),
+    _num_q("downturn_duration_min", S_DOWN, "Minimum downturn duration (months)", 1, None, "whole number", whole=True),
+    _num_q("downturn_duration_max", S_DOWN, "Maximum downturn duration (months)", 1, None, "whole number", whole=True),
+    _num_q("rent_shock_probability_pct", S_DOWN, "Chance of a rent increase during the forecast (%)", 0, 100, "0 to 100"),
+    _num_q("rent_increase_pct", S_DOWN, "Rent increase if it happens (%)", 0, 100, "0 to 100"),
+
+    _num_q("emergency_probability_pct", S_EMERG, "Chance of an unexpected expense in any month (%)", 0, 100, "0 to 100"),
+    _num_q("emergency_min", S_EMERG, "Minimum unexpected expense (₹)", 0, None, "e.g. 2000"),
+    _num_q("emergency_max", S_EMERG, "Maximum unexpected expense (₹)", 0, None, "e.g. 20000"),
+]
+
+
+def _fmt_number(value):
+    """Show a saved number as plain text (50000, not 50000.0)."""
+    if value is None:
+        return ""
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return ""
+    return str(int(f)) if f == int(f) else str(f)
+
+
+def _parse_number(raw):
+    """Text -> float. Returns None for empty text; raises ValueError if invalid."""
+    if raw is None:
+        return None
+    cleaned = str(raw).strip().replace(",", "").replace("₹", "").replace("%", "").replace(" ", "")
+    if cleaned == "":
+        return None
+    number = float(cleaned)
+    if not np.isfinite(number):
+        raise ValueError("not finite")
+    return number
+
+
+def _check_answer(q, widget_value, details):
+    """Validate one answer. Returns (value, error_message_or_None)."""
+    kind, key = q["kind"], q["key"]
+
+    if kind == "text":
+        value = (widget_value or "").strip()
+        if not value:
+            return None, "Please type your answer."
+        return value, None
+
+    if kind == "choice":
+        if widget_value is None:
+            return None, "Please select one option."
+        return widget_value, None
+
+    try:
+        number = _parse_number(widget_value)
+    except ValueError:
+        return None, f"'{widget_value}' is not a valid number."
+    if number is None:
+        return None, "Please type a number."
+    if q["whole"] and number != int(number):
+        return None, "Please enter a whole number."
+    if q["lo"] is not None and number < q["lo"]:
+        return None, f"The value must be at least {q['lo']:g}."
+    if q["hi"] is not None and number > q["hi"]:
+        return None, f"The value must be at most {q['hi']:g}."
+    value = int(number) if q["whole"] else number
+
+    if key == "working_capital" and value <= 0:
+        return None, "Cash available for operations must be greater than zero."
+    if key == "price" and value <= 0:
+        return None, "Average selling price must be greater than zero."
+    earlier = details.get("downturn_drop_min_pct")
+    if key == "downturn_drop_max_pct" and earlier is not None and value < earlier:
+        return None, f"Maximum drop cannot be below the minimum you entered ({_fmt_number(earlier)}%)."
+    earlier = details.get("downturn_duration_min")
+    if key == "downturn_duration_max" and earlier is not None and value < earlier:
+        return None, f"Maximum duration cannot be below the minimum you entered ({_fmt_number(earlier)} months)."
+    earlier = details.get("emergency_min")
+    if key == "emergency_max" and earlier is not None and value < earlier:
+        return None, f"Maximum expense cannot be below the minimum you entered (₹{_fmt_number(earlier)})."
+    return value, None
+
+
+STEP_SIZES = {
+    "investment": 10000, "working_capital": 10000, "price": 10, "customers": 50,
+    "rent": 1000, "salary": 1000, "expenses": 1000, "marketing": 1000,
+    "emergency_min": 500, "emergency_max": 500, "cost_inflation_pct": 0.1,
+}
+
+
+def _render_question(q, details):
+    saved = details.get(q["key"])
+    if q["kind"] == "choice":
+        options = q["options"]
+        index = options.index(saved) if saved in options else None
+        return st.radio(q["label"], options, index=index, format_func=q["fmt"],
+                        horizontal=True, help=q.get("help"))
+    if q["kind"] == "text":
+        return st.text_input(q["label"], value=saved or "", placeholder=q["hint"],
+                             help=q.get("help"))
+
+    cast = int if q["whole"] else float
+    return st.number_input(
+        q["label"],
+        min_value=None if q["lo"] is None else cast(q["lo"]),
+        max_value=None if q["hi"] is None else cast(q["hi"]),
+        value=None if saved is None else cast(saved),
+        step=cast(STEP_SIZES.get(q["key"], 1)),
+        format="%d" if q["whole"] else "%.2f",
+        placeholder=q["hint"],
+        help=q.get("help"),
+    )
+
+
 def onboarding_page():
     details = st.session_state.details
-    step = st.session_state.onboarding_step
-    page_header("Setup", "Enter your business details.")
-    st.progress((step + 1) / 6)
-    st.caption(f"STEP {step + 1} / 6  ·  {['BUSINESS','INVESTMENT','PRICE & DEMAND','COSTS','FORECAST','REVIEW'][step]}")
+    sections = list(dict.fromkeys(q["section"] for q in SETUP_QUESTIONS))
+    total = len(sections)
+    step = max(0, min(st.session_state.get("onboarding_step", 0), total - 1))
+    section_name = sections[step]
+    questions = [q for q in SETUP_QUESTIONS if q["section"] == section_name]
+    last = step == total - 1
 
-    if step == 0:
-        st.subheader("01 · Business details")
-        name = st.text_input("Business name", value=details["name"], key="ob_name")
-        category = st.selectbox("Business category", list(COGS_RATES), index=list(COGS_RATES).index(details["type"]), key="ob_category")
-        st.info("The category determines the model's assumed cost-of-goods rate.")
-    elif step == 1:
-        st.subheader("02 · Investment")
-        investment = st.number_input("Total startup investment (₹)", min_value=1, value=int(details["investment"]), step=10000, key="ob_investment")
-        st.caption("The current model treats 70% of this amount as available operating cash.")
-    elif step == 2:
-        st.subheader("03 · Price & demand")
-        c1, c2 = st.columns(2)
-        with c1:
-            price = st.number_input("Average selling price (₹)", min_value=1, value=int(details["price"]), step=10, key="ob_price")
-        with c2:
-            customers = st.number_input("Expected customers per month", min_value=1, value=int(details["customers"]), step=50, key="ob_customers")
-    elif step == 3:
-        st.subheader("04 · Monthly costs")
-        c1, c2 = st.columns(2)
-        with c1:
-            rent = st.number_input("Rent (₹ / month)", min_value=0, value=int(details["rent"]), step=1000, key="ob_rent")
-            expenses = st.number_input("Other operating expenses (₹ / month)", min_value=0, value=int(details["expenses"]), step=1000, key="ob_expenses")
-        with c2:
-            marketing = st.number_input("Marketing cost (₹ / month)", min_value=0, value=int(details["marketing"]), step=1000, key="ob_marketing")
-    elif step == 4:
-        st.subheader("05 · Forecast")
-        month_options = [3, 6, 12, 18, 24, 36, 60, 120]
-        run_options = [100, 500, 1000, 2000, 5000, 10000]
-        months = st.selectbox("Forecast period", month_options, index=month_options.index(details["months"]), format_func=lambda x: f"{x} months", key="ob_months")
-        runs = st.select_slider("Simulation runs", options=run_options, value=details["runs"], key="ob_runs")
-        st.caption("A higher number of runs gives a larger sample of simulated scenarios.")
-    else:
-        st.subheader("06 · Review")
-        d1, d2 = st.columns(2)
-        with d1:
-            st.metric("Business", details["name"])
-            st.metric("Category", details["type"])
-            st.metric("Investment", money(details["investment"]))
-            st.metric("Average selling price", money(details["price"]))
-        with d2:
-            st.metric("Monthly customers", f'{details["customers"]:,}')
-            st.metric("Monthly rent", money(details["rent"]))
-            st.metric("Other expenses", money(details["expenses"]))
-            st.metric("Marketing", money(details["marketing"]))
-        st.info(f'Forecast: {details["months"]} months · {details["runs"]:,} simulation runs')
+    page_header("Startup Assessment", "Fill in your own numbers, then press Next. Nothing is pre-filled.")
+    st.progress((step + 1) / total)
+    st.caption(f"Page {step + 1} of {total}")
 
-    st.divider()
-    back, spacer, forward = st.columns([1, 2, 2])
-    with back:
-        if step > 0 and st.button("← Back", width="stretch"):
-            st.session_state.onboarding_step -= 1
-            st.rerun()
-    with forward:
-        if step < 5:
-            if st.button("Continue →", type="primary", width="stretch"):
-                if step == 0:
-                    if not name.strip():
-                        st.error("Enter a business name.")
-                        st.stop()
-                    details.update({"name": name.strip(), "type": category})
-                elif step == 1:
-                    details["investment"] = int(investment)
-                elif step == 2:
-                    details.update({"price": int(price), "customers": int(customers)})
-                elif step == 3:
-                    details.update({"rent": int(rent), "expenses": int(expenses), "marketing": int(marketing)})
-                elif step == 4:
-                    details.update({"months": int(months), "runs": int(runs)})
-                st.session_state.details = details
-                save_workspace()
-                st.session_state.onboarding_step += 1
-                st.rerun()
+    answers = {}
+    with st.form(f"setup_page_{step}", enter_to_submit=False):
+        st.subheader(section_name)
+        for q in questions:
+            answers[q["key"]] = _render_question(q, details)
+
+        st.divider()
+        back_col, next_col = st.columns(2)
+        go_back = False
+        if step > 0:
+            go_back = back_col.form_submit_button("← Back", width="stretch")
+        go_next = next_col.form_submit_button(
+            "Save details and run assessment" if last else "Next →",
+            type="primary", width="stretch")
+
+    if not (go_back or go_next):
+        return
+
+    merged = dict(details)
+    errors = []
+    for q in questions:
+        value, error = _check_answer(q, answers[q["key"]], merged)
+        if error:
+            errors.append(f"**{q['label']}**: {error}")
         else:
-            if st.button("🚀 Run business simulation", type="primary", width="stretch"):
-                with st.spinner("Running Monte Carlo scenarios..."):
-                    st.session_state.results = simulate_business(details)
-                save_workspace()
-                navigate("Overview")
+            merged[q["key"]] = value
+
+    if go_back:
+        st.session_state.details = merged
+        save_workspace()
+        st.session_state.onboarding_step = step - 1
+        st.rerun()
+
+    if errors:
+        st.error("Please correct these fields:\n\n- " + "\n- ".join(errors))
+        return
+
+    st.session_state.details = merged
+    save_workspace()
+
+    if not last:
+        st.session_state.onboarding_step = step + 1
+        st.rerun()
+
+    valid, message = validate_business_details(merged)
+    if not valid:
+        st.error(message)
+        return
+
+    try:
+        with st.spinner("Running scenarios from your entered inputs..."):
+            results = simulate_business(merged)
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+
+    st.session_state.results = results
+    st.session_state.onboarding_step = 0
+    st.session_state.pop("rescue_out", None)
+    st.session_state.pop("what_if_result", None)
+    save_workspace()
+    navigate("Overview")
 
 
 # -------------------------- OVERVIEW --------------------------
@@ -893,105 +1421,123 @@ def onboarding_page():
 def overview_page():
     d = st.session_state.details
     r = st.session_state.results
-    page_header("Overview", f'{d["name"]} · {d["type"]} · Business intelligence dashboard')
+    page_header("Overview", f'{d["name"]} · {d["type"]} · {d["months"]}-month outlook')
     if not r:
-        st.markdown("""
-        <div class="hero">
-          <div class="page-kicker">BUSINESS COMMAND CENTER</div>
+        H("""
+        <div class="hero"><div class="hero-row"><div>
+          <div class="page-kicker">Business command center</div>
           <h2>Welcome to your business workspace 👋</h2>
-          <p>Complete your business profile and run a simulation to see your forecast, cash flow and risk signals.</p>
-        </div>
-        """, unsafe_allow_html=True)
+          <p>Complete your business profile and run a simulation to see your forecast, cash flow, crash rating and risk signals.</p>
+        </div></div></div>
+        """)
         if st.button("Start business setup", type="primary"):
             navigate("Setup")
         return
 
-    status, css = status_for(r["probability"])
-    st.markdown(f"""
-    <div class="hero">
-      <div style="display:flex;justify-content:space-between;gap:15px;align-items:center;flex-wrap:wrap">
-        <div class="page-kicker">BUSINESS COMMAND CENTER · LIVE MODEL OUTPUT</div>
-        <span class="{css}">● {status}</span>
-      </div>
-      <h2>Good overview, {d["name"]} 👋</h2>
-      <p>Your {d["type"]} outlook across the next {d["months"]} months. Explore projected cash flow, financial performance and risk signals below.</p>
-    </div>
-    """, unsafe_allow_html=True)
+    rating = safe_rating(d, r)
+    rating_html = ""
+    if rating:
+        rating_html = (
+            '<div class="rating-card"><div class="rating-label">CRASH SAFETY RATING</div>'
+            f'<div class="stars">{stars_html(rating["stars"])}</div>'
+            f'<div class="rating-sub">{escape(rating["label"])} · score {rating["score"]:.0f}/100</div></div>'
+        )
+    H(f"""
+    <div class="hero"><div class="hero-row"><div>
+      <div class="page-kicker">Business command center · {escape(str(d["type"]))}</div>
+      <h2>Good to see you, {escape(d["name"])} 👋</h2>
+      <p>Your outlook for the next {d["months"]} months across {r["runs"]:,} simulated futures. Explore cash flow, risk and the weak spots below.</p>
+    </div>{rating_html}</div></div>
+    """)
+    if rating:
+        with st.expander("How is the Crash Safety Rating calculated?"):
+            st.write(
+                "Score = 40% survival share in your base scenario + 40% survival share in the **Perfect storm** "
+                "stress test (see Stress Lab) + 20% chance of ending the forecast in profit. "
+                "Stars: 85+ = 5, 70+ = 4, 55+ = 3, 40+ = 2, below 40 = 1. "
+                f"Your storm-test survival share is {rating['storm_survival']:.1f}%. "
+                "This is a transparent rule of thumb built from your own inputs, not a prediction or a guarantee."
+            )
 
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("🎯 Survival probability", f'{r["probability"]:.1f}%', help="Share of simulated paths that never fell below zero cash.")
-    c2.metric("💰 Forecast revenue", money(r["median_revenue"]), help="Median total revenue across simulation paths.")
-    c3.metric("📈 Average monthly profit", money(r["median_monthly_profit"]))
-    c4.metric("🏦 Projected end cash", money(r["median_cash"]), help="Median ending cash in the model.")
+    c1.metric("🎯 Survival share", f'{r["probability"]:.1f}%',
+              help="Percentage of simulated futures that stayed at or above zero cash. Not a real-world success probability.")
+    c2.metric("💰 Forecast revenue", money_short(r["median_revenue"]), help=f'Median total revenue: {money(r["median_revenue"])}')
+    c3.metric("📈 Avg monthly profit", money_short(r["median_monthly_profit"]), help=f'Median: {money(r["median_monthly_profit"])}')
+    c4.metric("🏦 Projected end cash", money_short(r["median_cash"]), help=f'Median ending cash: {money(r["median_cash"])}')
+    st.caption(
+        f'95% sampling interval for the survival share: {r["confidence_low"]:.1f}%–{r["confidence_high"]:.1f}%. '
+        'This measures simulation sampling uncertainty, not real-world forecast accuracy.'
+    )
 
     left, right = st.columns([1.8, 1])
     with left:
-        st.markdown('<div class="panel"><div class="panel-title">Cash flow outlook</div><div class="muted">Best, realistic and worst simulated cash paths</div></div>', unsafe_allow_html=True)
-        cash_df = pd.DataFrame({
-            "Worst case": r["worst"],
-            "Realistic case": r["realistic"],
-            "Best case": r["best"],
-        }, index=range(d["months"] + 1))
-        cash_df.index.name = "Month"
-        st.line_chart(cash_df, width="stretch")
+        section("Cash flow outlook", "Where your cash balance could go")
+        fan_chart(r)
     with right:
-        st.markdown('<div class="panel"><div class="panel-title">Business health score</div><div class="muted">Estimated probability of staying above zero cash</div></div>', unsafe_allow_html=True)
-        st.metric("Health score", f'{r["probability"]:.1f}/100')
-        st.progress(r["probability"] / 100)
-        st.caption("Model-based indicator, not a guarantee of actual business performance.")
-        st.metric("Successful scenarios", f'{r["survived"]:,}')
-        st.metric("Failed scenarios", f'{r["failed"]:,}')
+        section("Survival ring", "Share of futures that never ran out of cash")
+        H(ring_html(r["probability"], "survival share"))
+        s1, s2 = st.columns(2)
+        s1.metric("Survived", f'{r["survived"]:,}')
+        s2.metric("Ran out", f'{r["failed"]:,}')
 
-    st.subheader("Monthly performance snapshot")
+    section("What the model is telling you", "Plain-language findings from your numbers")
+    H(insights_html(build_insights(d, r)))
+
+    section("Monthly performance snapshot", "Median across all simulated futures")
+    months = int(d["months"])
     monthly = pd.DataFrame({
         "Revenue": r["monthly_revenue"],
         "Profit": r["monthly_profit"],
         "Operating cost": r["monthly_cost"],
-    }, index=range(1, d["months"] + 1))
+    }, index=range(1, months + 1))
     monthly.index.name = "Month"
-    st.area_chart(monthly[["Revenue", "Operating cost"]], width="stretch")
-    st.dataframe(monthly.style.format("₹{:,.0f}"), width="stretch")
+    st.area_chart(monthly[["Revenue", "Operating cost"]], color=[MINT, RED], width="stretch")
+    with st.expander("Show monthly table"):
+        st.dataframe(monthly.style.format("₹{:,.0f}"), width="stretch")
 
 
 # -------------------------- BUSINESS ANALYSIS --------------------------
 
 def business_analysis_page():
     d, r = st.session_state.details, st.session_state.results
-    page_header("Analysis", "Review revenue, costs and profit.")
-    monthly_revenue = d["customers"] * d["price"]
-    variable_cost = monthly_revenue * COGS_RATES[d["type"]]
-    fixed_cost = d["rent"] + d["expenses"] + d["marketing"]
-    estimated_profit = monthly_revenue - variable_cost - fixed_cost
-    contribution = monthly_revenue - variable_cost
-    margin = (contribution / monthly_revenue * 100) if monthly_revenue else 0
+    page_header("Analysis", "Review revenue, costs and profit at your base inputs.")
+    bm = base_metrics(d)
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Expected monthly revenue", money(monthly_revenue))
-    c2.metric("Estimated monthly costs", money(variable_cost + fixed_cost))
-    c3.metric("Estimated monthly profit", money(estimated_profit))
-    c4.metric("Contribution margin", f"{margin:.1f}%")
-    st.subheader("Business profile")
+    c1.metric("Expected monthly revenue", money_short(bm["revenue"]), help=money(bm["revenue"]))
+    c2.metric("Estimated monthly costs", money_short(bm["variable"] + bm["fixed"]), help=money(bm["variable"] + bm["fixed"]))
+    c3.metric("Estimated monthly profit", money_short(bm["profit"]), help=money(bm["profit"]))
+    c4.metric("Contribution margin", f'{bm["margin"]:.1f}%')
+
+    section("Business profile")
     a, b = st.columns(2)
     with a:
-        st.markdown('<div class="panel">', unsafe_allow_html=True)
-        st.write("**Business information**")
-        st.write(f'Business name: **{d["name"]}**')
-        st.write(f'Category: **{d["type"]}**')
-        st.write(f'Initial investment: **{money(d["investment"])}**')
-        st.write(f'Forecast duration: **{d["months"]} months**')
-        st.markdown('</div>', unsafe_allow_html=True)
+        H(f"""<div class="panel"><b>Business information</b><br>
+        Business name: <b>{escape(d["name"])}</b><br>Category: <b>{escape(str(d["type"]))}</b><br>
+        Location: <b>{escape(str(d["location"]))}</b><br>
+        Initial investment: <b>{money(d["investment"])}</b><br>Forecast duration: <b>{d["months"]} months</b></div>""")
     with b:
-        st.markdown('<div class="panel">', unsafe_allow_html=True)
-        st.write("**Cost assumptions**")
-        st.write(f'COGS assumption: **{COGS_RATES[d["type"]]*100:.0f}% of revenue**')
-        st.write(f'Fixed monthly costs: **{money(fixed_cost)}**')
-        st.write(f'Variable monthly costs: **{money(variable_cost)}**')
-        st.markdown('</div>', unsafe_allow_html=True)
-    st.subheader("Monthly revenue and cost composition")
-    cost_df = pd.DataFrame({"Amount": [variable_cost, d["rent"], d["expenses"], d["marketing"]]},
-                           index=["Cost of goods sold", "Rent", "Other expenses", "Marketing"])
-    st.bar_chart(cost_df)
+        H(f"""<div class="panel"><b>Your cost inputs</b><br>
+        Direct variable cost: <b>{float(d["cogs_pct"]):.1f}% of revenue</b><br>
+        Fixed monthly costs: <b>{money(bm["fixed"])}</b><br>
+        Variable monthly costs: <b>{money(bm["variable"])}</b><br>
+        Cash available: <b>{money(d["working_capital"])}</b></div>""")
+
+    section("Where each month's revenue goes")
+    comp = pd.DataFrame({
+        "Part": ["Variable costs", "Rent", "Salaries", "Other expenses", "Marketing", "Profit / (loss)"],
+        "Amount": [bm["variable"], float(d["rent"]), float(d["salary"]), float(d["expenses"]), float(d["marketing"]), bm["profit"]],
+    })
+    chart = alt.Chart(comp).mark_bar(cornerRadiusEnd=4).encode(
+        y=alt.Y("Part:N", sort=None, title=None),
+        x=alt.X("Amount:Q", axis=alt.Axis(format="~s"), title="₹ per month"),
+        color=alt.condition("datum.Amount < 0", alt.value(RED), alt.value(VIOLET)),
+        tooltip=["Part", "Amount"],
+    )
+    show_chart(style_chart(chart, 280))
+
     if r:
-        st.subheader("Simulated performance")
+        section("Simulated performance")
         st.write(f'Median total revenue across simulated paths: **{money(r["median_revenue"])}**')
         st.write(f'Median monthly profit across simulated paths: **{money(r["median_monthly_profit"])}**')
     else:
@@ -1002,21 +1548,29 @@ def business_analysis_page():
 
 def simulation_page():
     d, r = st.session_state.details, st.session_state.results
-    page_header("Simulation", "Compare possible business outcomes.")
-    st.markdown('<div class="panel"><div class="panel-title">Simulation configuration</div><div class="muted">Adjust the number of trials and rerun the model.</div></div>', unsafe_allow_html=True)
+    page_header("Simulation", "Re-run the model and inspect individual futures.")
+    section("Simulation configuration", "Change the number of runs or the random seed, then run again.")
     c1, c2 = st.columns(2)
     with c1:
-        runs = st.select_slider("Number of simulation runs", [100, 500, 1000, 2000, 5000, 10000], value=d["runs"], key="sim_runs")
+        runs = st.select_slider("Number of simulation runs", RUN_OPTIONS, value=int(d["runs"]), key="sim_runs")
     with c2:
-        seed = st.number_input("Random seed", min_value=1, max_value=999999, value=42, step=1)
+        seed = st.number_input("Random seed", min_value=1, max_value=999999, value=int((r or {}).get("seed") or DEFAULT_SEED), step=1,
+                               help="Same seed + same inputs = same results. Change it to see how sensitive the answer is to luck.")
     if st.button("▶ Run simulation again", type="primary"):
+        d = dict(d)
         d["runs"] = int(runs)
-        st.session_state.details = d
-        with st.spinner("Simulating business paths..."):
-            st.session_state.results = simulate_business(d, seed=int(seed))
-        save_workspace()
-        st.success("Simulation completed.")
-        st.rerun()
+        try:
+            with st.spinner("Simulating business paths..."):
+                new_results = simulate_business(d, seed=int(seed))
+        except ValueError as exc:
+            st.error(str(exc))
+        else:
+            st.session_state.details = d
+            st.session_state.results = new_results
+            st.session_state.pop("rescue_out", None)
+            save_workspace()
+            st.success("Simulation completed.")
+            st.rerun()
     if not r:
         st.info("No simulation results yet. Complete Business Setup first.")
         if st.button("Go to Business Setup"):
@@ -1024,60 +1578,230 @@ def simulation_page():
         return
     st.divider()
     c1, c2, c3 = st.columns(3)
-    c1.metric("Worst-case ending cash", money(r["worst"][-1]))
-    c2.metric("Realistic ending cash", money(r["realistic"][-1]))
-    c3.metric("Best-case ending cash", money(r["best"][-1]))
-    cash_df = pd.DataFrame({
-        "Worst case": r["worst"],
-        "Realistic case": r["realistic"],
-        "Best case": r["best"]
-    }, index=range(d["months"] + 1))
-    cash_df.index.name = "Month"
-    st.subheader("Scenario cash flow")
-    st.line_chart(cash_df, width="stretch")
-    st.subheader("Simulation outcome distribution")
-    paths = np.array(r["cash_paths"])
-    final_cash = paths[:, -1]
-    hist = pd.DataFrame({"Ending cash": final_cash})
-    st.bar_chart(hist["Ending cash"].value_counts(bins=20).sort_index(), width="stretch")
-    st.caption(f'{r["runs"]:,} simulated paths · {r["survived"]:,} stayed above zero cash · {r["failed"]:,} fell below zero cash.')
+    c1.metric("Worst-case ending cash", money_short(r["worst"][-1]), help="10th percentile")
+    c2.metric("Realistic ending cash", money_short(r["realistic"][-1]), help="Median")
+    c3.metric("Best-case ending cash", money_short(r["best"][-1]), help="90th percentile")
+
+    t1, t2, t3 = st.tabs(["Cash fan", "Crash-test paths", "Outcome distribution"])
+    with t1:
+        fan_chart(r)
+    with t2:
+        spaghetti_chart(r)
+    with t3:
+        histogram_chart(r)
+        st.caption(f'{r["runs"]:,} simulated paths · {r["survived"]:,} stayed above zero cash · {r["failed"]:,} fell below zero cash. Red bars are futures that ended with negative cash.')
 
 
 # -------------------------- RISK ANALYSIS --------------------------
 
 def risk_analysis_page():
     d, r = st.session_state.details, st.session_state.results
-    page_header("Risk", "Check the main financial risks.")
-    if not r:
-        st.warning("Run the business simulation to generate risk indicators.")
-        if st.button("Go to Business Setup"):
-            navigate("Setup")
+    page_header("Risk", "Review risks under the scenario inputs you supplied.")
+    if not need_results(r):
         return
     prob = r["probability"]
-    status, css = status_for(prob)
-    st.markdown(f'<div class="hero"><div class="page-kicker">RISK SIGNAL</div><h2>{status}</h2><p>Estimated survival probability: {prob:.1f}% across {r["runs"]:,} simulated paths.</p></div>', unsafe_allow_html=True)
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Survival probability", f"{prob:.1f}%")
-    c2.metric("Failure scenarios", f'{r["failed"]:,}')
-    c3.metric("Worst-decile ending cash", money(r["worst"][-1]))
-    monthly_cash = np.array(r["cash_paths"])
-    first_breach = np.any(monthly_cash < 0, axis=1)
-    breach_rate = float(first_breach.mean() * 100)
-    st.subheader("Risk indicators")
-    risk_rows = [
-        ("Cash depletion risk", f"{breach_rate:.1f}% of paths", "High" if breach_rate >= 50 else "Moderate" if breach_rate >= 20 else "Lower"),
-        ("Demand volatility", "Demand factor varies by model assumption", "Moderate"),
-        ("Operating cost exposure", f'{money(d["rent"] + d["expenses"] + d["marketing"])} monthly fixed-cost inputs', "Review" if d["rent"] + d["expenses"] + d["marketing"] > d["investment"] * .15 else "Monitor"),
-        ("Category cost assumption", f'{COGS_RATES[d["type"]]*100:.0f}% of revenue', "Model assumption"),
+    bm = base_metrics(d)
+
+    left, right = st.columns([1, 2])
+    with left:
+        H(ring_html(prob, "survival share"))
+    with right:
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Failure scenarios", f'{r["failed"]:,}')
+        c2.metric("Worst-decile end cash", money_short(r["worst"][-1]), help=money(r["worst"][-1]))
+        c3.metric("Median cash-out month", f'{r["median_failure_month"]:.0f}' if r.get("median_failure_month") else "—",
+                  help="Typical month of first cash-out, among futures that ran out of cash.")
+        st.caption("Results depend on your inputs and are not a real-world prediction.")
+
+    section("Danger curve", "Cumulative share of futures that have run out of cash by each month")
+    danger_curve(r)
+
+    section("Risk indicators")
+    months = r["months"]
+    third = max(1, months // 3)
+    early = r["cum_failure"][third - 1]
+    breach = r["failure_probability"]
+    rows = [
+        ("Cash depletion risk", f"{breach:.1f}% of paths", "High" if breach >= 50 else "Moderate" if breach >= 20 else "Lower"),
+        ("Early failure risk", f"{early:.1f}% ran out within the first {third} month(s)", "High" if early >= 25 else "Moderate" if early >= 10 else "Lower"),
+        ("Base-case runway", f"{bm['runway']:.1f} months at base burn" if bm["runway"] else "No monthly burn at base inputs", "Short" if bm["runway"] and bm["runway"] < 6 else "OK"),
+        ("Operating cost exposure", f'{money(bm["fixed"])} monthly fixed costs ({bm["fixed_share"]:.0f}% of expected revenue)', "User input"),
+        ("Direct variable cost", f'{float(d["cogs_pct"]):.1f}% of revenue', "User input"),
     ]
-    st.dataframe(pd.DataFrame(risk_rows, columns=["Risk area", "Indicator", "Signal"]), width="stretch", hide_index=True)
-    st.subheader("Cash balance paths")
-    st.line_chart(pd.DataFrame({
-        "Worst case": r["worst"],
-        "Realistic case": r["realistic"],
-        "Best case": r["best"]
-    }, index=range(d["months"] + 1)))
-    st.info("Risk indicators are generated from the assumptions in this illustrative simulation. Validate assumptions with actual business data before making financial decisions.")
+    st.dataframe(pd.DataFrame(rows, columns=["Risk area", "Indicator", "Signal"]), width="stretch", hide_index=True)
+
+    section("Ending-cash distribution")
+    histogram_chart(r)
+    st.info("Risk indicators come from the values you entered. The simulation does not prove the real-world probability of startup success; validate inputs with reliable market and operating data. Use the Stress Lab to see which risk matters most.")
+
+
+# -------------------------- STRESS LAB --------------------------
+
+def stress_lab_page():
+    d, r = st.session_state.details, st.session_state.results
+    page_header("Stress Lab", "Crash-test your plan against harsher conditions and find your biggest threat.")
+    if not need_results(r):
+        return
+    seed = r.get("seed") or DEFAULT_SEED
+
+    try:
+        with st.spinner("Running crash tests..."):
+            base = run_sim(d, seed)
+            scen = []
+            for s in stress_scenarios(d):
+                res = run_sim(d, seed, **s["ov"])
+                scen.append((s, res))
+            tornado = []
+            for name, ov in risk_removals():
+                res = run_sim(d, seed, **ov)
+                tornado.append((name, res["probability"] - base["probability"]))
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+
+    section("1. Crash tests", "Same business, harsher world. Same random draws, so differences come only from the change.")
+    cards = pd.DataFrame({
+        "Scenario": ["Your base case"] + [f'{s["icon"]} {s["name"]}' for s, _ in scen],
+        "What changes": ["Your inputs as entered"] + [s["desc"] for s, _ in scen],
+        "Survival": [base["probability"]] + [res["probability"] for _, res in scen],
+        "Change (pp)": [0.0] + [res["probability"] - base["probability"] for _, res in scen],
+        "Median ending cash": [money(base["median_cash"])] + [money(res["median_cash"]) for _, res in scen],
+    })
+    chart_df = cards.rename(columns={"Survival": "Survival share"}).copy()
+    chart_df["Band"] = np.where(chart_df["Survival share"] >= 75, "Strong (75%+)",
+                                np.where(chart_df["Survival share"] >= 50, "Moderate (50–75%)", "Weak (<50%)"))
+    hbar(chart_df, "Scenario", "Survival share",
+         alt.Color("Band:N", legend=None,
+                   scale=alt.Scale(domain=["Strong (75%+)", "Moderate (50–75%)", "Weak (<50%)"],
+                                   range=[MINT, AMBER, RED])),
+         domain=[0, 100], height=300, title="Survival share (%)")
+    st.dataframe(
+        cards.style.format({"Survival": "{:.1f}%", "Change (pp)": "{:+.1f}"}),
+        width="stretch", hide_index=True,
+    )
+
+    storm_res = scen[-1][1]
+    if storm_res["probability"] >= 70:
+        st.success(f'Your plan holds up in the Perfect storm: {storm_res["probability"]:.1f}% of futures still survive.')
+    elif storm_res["probability"] >= 40:
+        st.warning(f'In the Perfect storm only {storm_res["probability"]:.1f}% of futures survive. Check the Rescue Plan for ways to build a buffer.')
+    else:
+        st.error(f'In the Perfect storm just {storm_res["probability"]:.1f}% of futures survive. The plan has little protection against combined shocks.')
+
+    section("2. Risk tornado", "How many percentage points of survival would you gain if each risk did not exist?")
+    tor = pd.DataFrame(tornado, columns=["Risk", "Survival gain (pp)"]).sort_values("Survival gain (pp)", ascending=False)
+    hbar(tor, "Risk", "Survival gain (pp)", alt.value(VIOLET), height=240, title="Survival gain if removed (pp)")
+    top_name, top_gain = tor.iloc[0]["Risk"], float(tor.iloc[0]["Survival gain (pp)"])
+    if top_gain > 0.05:
+        H(f'<div class="callout"><div class="t">Your biggest threat: {escape(top_name)}</div>'
+          f'<div class="b">Removing it would lift your survival share by about {top_gain:.1f} points. '
+          f'Spend your planning effort here first: buffers, contracts, insurance or contingency cash.</div></div>')
+    else:
+        H('<div class="callout"><div class="t">No single risk dominates</div>'
+          '<div class="b">Removing any one risk barely changes survival. Your outcome is driven by your base economics, not by shocks.</div></div>')
+    st.caption("Counterfactual test: each risk is switched off on its own while all other random draws stay identical.")
+
+    section("3. Build your own crash", "Combine custom shocks and see the effect instantly.")
+    a, b = st.columns(2)
+    with a:
+        dem = st.slider("Customer demand change", -60, 40, -20, format="%d%%", key="cs_dem")
+        cogs_add = st.slider("Extra variable cost (points of revenue)", 0, 30, 5, key="cs_cogs")
+    with b:
+        fix = st.slider("Fixed-cost change", -30, 60, 15, format="%d%%", key="cs_fix")
+        cash_cut = st.slider("Working capital change", -80, 50, 0, format="%d%%", key="cs_cash")
+    ov = {
+        "customers": float(d["customers"]) * (1 + dem / 100),
+        "cogs_pct": min(99.99, float(d["cogs_pct"]) + cogs_add),
+        "rent": float(d["rent"]) * (1 + fix / 100),
+        "salary": float(d["salary"]) * (1 + fix / 100),
+        "expenses": float(d["expenses"]) * (1 + fix / 100),
+        "marketing": float(d["marketing"]) * (1 + fix / 100),
+        "working_capital": max(1.0, float(d["working_capital"]) * (1 + cash_cut / 100)),
+    }
+    try:
+        custom = run_sim(d, seed, **ov)
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+    x, y, z = st.columns(3)
+    x.metric("Your survival share", f'{base["probability"]:.1f}%')
+    y.metric("Custom crash survival", f'{custom["probability"]:.1f}%', f'{custom["probability"] - base["probability"]:+.1f} pp')
+    z.metric("Median ending cash", money_short(custom["median_cash"]), help=money(custom["median_cash"]))
+
+
+# -------------------------- RESCUE PLAN --------------------------
+
+def rescue_plan_page():
+    d, r = st.session_state.details, st.session_state.results
+    page_header("Rescue Plan", "Find the smallest changes that lift your survival share to a target.")
+    if not need_results(r):
+        return
+    seed = r.get("seed") or DEFAULT_SEED
+
+    c1, c2 = st.columns(2)
+    target = c1.slider("Target survival share (%)", 50, 99, 80)
+    elasticity = c2.slider("Customers lost per 1% price rise (%)", 0.0, 2.0, 0.5, 0.1,
+                           help="0 means customers ignore price rises. 1.0 means a 10% price rise loses 10% of customers.")
+    st.caption("The optimizer tests one lever at a time, then a balanced plan that nudges every lever by the same amount. It uses up to 2,000 runs per test.")
+
+    dkey = details_key(d)
+    if st.button("🛟 Build rescue plan", type="primary"):
+        try:
+            with st.spinner("Testing hundreds of what-if scenarios..."):
+                out = rescue_search(dkey, float(target), float(elasticity), int(seed), 2000)
+        except ValueError as exc:
+            st.error(str(exc))
+            return
+        st.session_state.rescue_out = {"key": dkey, "target": target, "elasticity": elasticity, "out": out}
+
+    saved = st.session_state.get("rescue_out")
+    if not saved or saved["key"] != dkey:
+        st.info("Choose a target and press **Build rescue plan**.")
+        return
+
+    out, target = saved["out"], saved["target"]
+    a, b = st.columns(2)
+    a.metric("Starting survival share", f'{out["base"]:.1f}%')
+    b.metric("Target", f"{target}%")
+
+    if out["base"] >= target:
+        st.success("Your plan already meets this target. Raise the target to see what a stronger buffer would take.")
+        return
+
+    levers = sorted(out["levers"], key=lambda L: (L["needed"] is None, (L["needed"] or 0) / L["max"]))
+    best = next((L for L in levers if L["needed"] is not None), None)
+    if best:
+        H(f'<div class="callout"><div class="t">Quickest single fix: {escape(best["label"])}</div>'
+          f'<div class="b">{escape(describe_lever(d, best["key"], best["needed"]))}. '
+          f'Survival share would reach about {best["p_needed"]:.1f}%.</div></div>')
+    else:
+        st.warning("No single lever reaches the target within its tested range. See the balanced plan below.")
+
+    section("Every lever on its own", "Smallest change that reaches your target, if any")
+    rows = []
+    for L in levers:
+        if L["needed"] is not None:
+            rows.append((L["label"], describe_lever(d, L["key"], L["needed"]), f'{L["p_needed"]:.1f}%'))
+        else:
+            rows.append((L["label"], f'Not enough within the tested range (up to {L["max"] * 100:.0f}%)', f'{L["p_max"]:.1f}% at best'))
+    st.dataframe(pd.DataFrame(rows, columns=["Lever", "What to do", "Survival after"]), width="stretch", hide_index=True)
+
+    section("Balanced plan", "Nudge price, customers, variable cost, rent and overheads by the same percentage")
+    combo = out["combo"]
+    if combo["needed"] is not None:
+        k = combo["needed"] * 100
+        st.success(f'A **{k:.1f}%** improvement on each lever (price up, customers up, variable cost, rent and overheads down) '
+                   f'lifts survival share to about **{combo["p"]:.1f}%**.')
+    else:
+        st.warning("Even a 30% improvement on every lever does not reach the target. Consider more working capital or a different business model.")
+    cdf = pd.DataFrame(combo["curve"], columns=["Nudge", "Survival"])
+    line = alt.Chart(cdf).mark_line(color=MINT, strokeWidth=3, point=True).encode(
+        x=alt.X("Nudge:Q", title="Improvement applied to every lever (%)"),
+        y=alt.Y("Survival:Q", title="Survival share (%)", scale=alt.Scale(domain=[0, 100])),
+    )
+    rule = alt.Chart(pd.DataFrame({"y": [target]})).mark_rule(color=AMBER, strokeDash=[6, 4]).encode(y="y:Q")
+    show_chart(style_chart(line + rule, 280))
+    st.caption("Dashed line: your target. These levers are modelled changes; check that each one is realistic for your market before relying on it.")
 
 
 # -------------------------- WHAT-IF --------------------------
@@ -1085,57 +1809,73 @@ def risk_analysis_page():
 def what_if_page():
     d, r = st.session_state.details, st.session_state.results
     page_header("What-if", "Test changes to your business assumptions.")
-    if not r:
-        st.warning("Run the original simulation before testing alternatives.")
-        if st.button("Go to Business Setup"):
-            navigate("Setup")
+    if not need_results(r):
         return
+    seed = r.get("seed") or DEFAULT_SEED
     with st.form("what_if_form"):
         st.subheader("Adjust business assumptions")
         a, b = st.columns(2)
         with a:
             price_delta = st.slider("Selling price change", -50, 100, 0, format="%d%%")
             customer_delta = st.slider("Customer demand change", -50, 100, 0, format="%d%%")
+            cogs_delta = st.slider("Direct variable cost change", -50, 50, 0, format="%d%%")
         with b:
             rent_delta = st.slider("Rent change", -50, 100, 0, format="%d%%")
             marketing_delta = st.slider("Marketing cost change", -50, 100, 0, format="%d%%")
+            cash_delta = st.slider("Working capital change", -50, 200, 0, format="%d%%")
         submitted = st.form_submit_button("Analyze alternative scenario", type="primary", width="stretch")
     if submitted:
-        alt = dict(d)
-        alt["price"] = max(1, int(d["price"] * (1 + price_delta / 100)))
-        alt["customers"] = max(1, int(d["customers"] * (1 + customer_delta / 100)))
-        alt["rent"] = max(0, int(d["rent"] * (1 + rent_delta / 100)))
-        alt["marketing"] = max(0, int(d["marketing"] * (1 + marketing_delta / 100)))
-        alt_result = simulate_business(alt, seed=42)
-        delta = alt_result["probability"] - r["probability"]
-        st.subheader("Scenario comparison")
+        ov = {
+            "price": max(0.01, float(d["price"]) * (1 + price_delta / 100)),
+            "customers": max(0.0, float(d["customers"]) * (1 + customer_delta / 100)),
+            "cogs_pct": min(99.99, max(0.0, float(d["cogs_pct"]) * (1 + cogs_delta / 100))),
+            "rent": max(0.0, float(d["rent"]) * (1 + rent_delta / 100)),
+            "marketing": max(0.0, float(d["marketing"]) * (1 + marketing_delta / 100)),
+            "working_capital": max(1.0, float(d["working_capital"]) * (1 + cash_delta / 100)),
+        }
+        try:
+            alt_result = run_sim(d, seed, **ov)
+            original = run_sim(d, seed)
+        except ValueError as exc:
+            st.error(str(exc))
+            return
+        delta = alt_result["probability"] - original["probability"]
+        section("Scenario comparison")
         x, y, z = st.columns(3)
-        x.metric("Original survival", f'{r["probability"]:.1f}%')
+        x.metric("Original survival", f'{original["probability"]:.1f}%')
         y.metric("Alternative survival", f'{alt_result["probability"]:.1f}%', f"{delta:+.1f} pp")
-        z.metric("Alternative ending cash", money(alt_result["median_cash"]))
-        comp = pd.DataFrame({
-            "Original": [r["probability"], r["median_cash"]],
-            "Alternative": [alt_result["probability"], alt_result["median_cash"]]
-        }, index=["Survival probability (%)", "Median ending cash (₹)"])
-        st.bar_chart(comp)
+        z.metric("Alternative ending cash", money_short(alt_result["median_cash"]), help=money(alt_result["median_cash"]))
+
+        n = len(original["realistic"])
+        cmp_df = pd.DataFrame({
+            "Month": list(range(n)) * 2,
+            "Cash": original["realistic"] + alt_result["realistic"],
+            "Scenario": ["Original"] * n + ["Alternative"] * n,
+        })
+        chart = alt.Chart(cmp_df).mark_line(strokeWidth=3).encode(
+            x="Month:Q", y=alt.Y("Cash:Q", axis=alt.Axis(format="~s"), title="Median cash (₹)"),
+            color=alt.Color("Scenario:N", scale=alt.Scale(domain=["Original", "Alternative"], range=[MUTED, MINT])),
+        )
+        zero = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(color=RED, strokeDash=[6, 4]).encode(y="y:Q")
+        show_chart(style_chart(chart + zero, 300))
+
         st.session_state.what_if_result = {
-            "probability": alt_result["probability"],
-            "median_cash": alt_result["median_cash"],
-            "price_delta": price_delta,
-            "customer_delta": customer_delta,
-            "rent_delta": rent_delta,
-            "marketing_delta": marketing_delta,
+            "Survival (alternative)": f'{alt_result["probability"]:.1f}%',
+            "Median ending cash": money(alt_result["median_cash"]),
+            "Price change": f"{price_delta}%", "Customer change": f"{customer_delta}%",
+            "Variable cost change": f"{cogs_delta}%", "Rent change": f"{rent_delta}%",
+            "Marketing change": f"{marketing_delta}%", "Working capital change": f"{cash_delta}%",
         }
         if delta > 0:
-            st.success("The alternative assumptions improve the modelled survival probability.")
+            st.success("The alternative assumptions improve the modelled survival share.")
         elif delta < 0:
-            st.warning("The alternative assumptions reduce the modelled survival probability.")
+            st.warning("The alternative assumptions reduce the modelled survival share.")
         else:
-            st.info("The alternative assumptions do not change the modelled survival probability.")
+            st.info("The alternative assumptions do not change the modelled survival share.")
     previous = st.session_state.get("what_if_result")
-    if previous:
+    if previous and not submitted:
         st.caption("Last tested alternative scenario")
-        st.write(previous)
+        st.dataframe(pd.DataFrame(list(previous.items()), columns=["Item", "Value"]), width="stretch", hide_index=True)
 
 
 # -------------------------- BREAK EVEN --------------------------
@@ -1143,13 +1883,14 @@ def what_if_page():
 def break_even_page():
     d = st.session_state.details
     page_header("Break-even", "Find the sales needed to cover costs.")
+    bm = base_metrics(d)
     c1, c2 = st.columns(2)
     with c1:
-        fixed = st.number_input("Monthly fixed costs (₹)", min_value=0, value=int(d["rent"] + d["expenses"] + d["marketing"]), step=1000)
-        price = st.number_input("Selling price per customer (₹)", min_value=1, value=int(d["price"]), step=10)
+        fixed = st.number_input("Monthly fixed costs (₹)", min_value=0.0, value=float(bm["fixed"]), step=1000.0)
+        price = st.number_input("Selling price per customer (₹)", min_value=0.01, value=max(0.01, float(d["price"])), step=10.0)
     with c2:
-        cogs_pct = st.slider("Variable cost percentage", 0, 95, int(COGS_RATES[d["type"]] * 100), format="%d%%")
-        current_customers = st.number_input("Expected monthly customers", min_value=0, value=int(d["customers"]), step=50)
+        cogs_pct = st.slider("Variable cost percentage", 0.0, 95.0, float(min(95.0, max(0.0, float(d["cogs_pct"])))), step=0.5, format="%.1f%%")
+        current_customers = st.number_input("Expected monthly customers", min_value=0.0, value=float(d["customers"]), step=50.0)
     contribution_per_unit = price * (1 - cogs_pct / 100)
     if contribution_per_unit <= 0:
         st.error("Variable cost percentage must be below 100%.")
@@ -1157,62 +1898,133 @@ def break_even_page():
     break_even_customers = int(np.ceil(fixed / contribution_per_unit))
     break_even_revenue = break_even_customers * price
     expected_profit = current_customers * contribution_per_unit - fixed
-    a, b, c = st.columns(3)
+    a, b, c, e = st.columns(4)
     a.metric("Break-even customers", f"{break_even_customers:,}")
-    b.metric("Break-even revenue", money(break_even_revenue))
-    c.metric("Estimated monthly profit", money(expected_profit))
-    st.subheader("Break-even curve")
-    volume = np.arange(0, max(break_even_customers, current_customers, 10) * 2 + 1, max(1, int(max(break_even_customers, current_customers, 10) / 30)))
-    revenue = volume * price
-    total_cost = fixed + volume * price * cogs_pct / 100
+    b.metric("Break-even revenue", money_short(break_even_revenue), help=money(break_even_revenue))
+    c.metric("Estimated monthly profit", money_short(expected_profit), help=money(expected_profit))
+    inv = float(d["investment"])
+    e.metric("Months to recover investment", f"{inv / expected_profit:.1f}" if expected_profit > 0 and inv > 0 else "—",
+             help="Investment divided by estimated monthly profit, with no growth or shocks.")
+
+    section("Break-even curve")
+    top = max(break_even_customers, current_customers, 10)
+    volume = np.arange(0, top * 2 + 1, max(1, int(top / 30)))
     chart = pd.DataFrame({
-        "Revenue": revenue,
-        "Total cost": total_cost,
+        "Revenue": volume * price,
+        "Total cost": fixed + volume * price * cogs_pct / 100,
     }, index=volume)
     chart.index.name = "Customers per month"
-    st.line_chart(chart, width="stretch")
+    st.line_chart(chart, color=[MINT, RED], width="stretch")
     if current_customers >= break_even_customers:
-        st.success(f"Your expected demand is {current_customers - break_even_customers:,} customers above break-even.")
+        st.success(f"Your expected demand is {current_customers - break_even_customers:,.0f} customers above break-even.")
     else:
-        st.warning(f"You need approximately {break_even_customers - current_customers:,} additional customers per month to break even.")
+        st.warning(f"You need approximately {break_even_customers - current_customers:,.0f} additional customers per month to break even.")
 
 
 # -------------------------- REPORTS --------------------------
 
-def reports_page():
-    d, r = st.session_state.details, st.session_state.results
-    page_header("Reports", "View and download your results.")
-    st.subheader("Business report")
+def build_report_dict(d, r):
     report = {
         "Business name": d["name"],
         "Business category": d["type"],
+        "Business location": d["location"],
         "Initial investment (INR)": d["investment"],
+        "Working capital (INR)": d["working_capital"],
         "Selling price (INR)": d["price"],
         "Expected monthly customers": d["customers"],
+        "Direct variable cost (%)": d["cogs_pct"],
         "Monthly rent (INR)": d["rent"],
+        "Monthly salaries (INR)": d["salary"],
         "Other monthly expenses (INR)": d["expenses"],
         "Monthly marketing (INR)": d["marketing"],
         "Forecast months": d["months"],
         "Simulation runs": d["runs"],
+        "Demand volatility (%)": d["demand_volatility_pct"],
+        "Monthly customer growth (%)": d["monthly_growth_pct"],
+        "Monthly cost inflation (%)": d["cost_inflation_pct"],
+        "Downturn probability (%)": d["downturn_probability_pct"],
+        "Downturn demand drop range (%)": f'{d["downturn_drop_min_pct"]}–{d["downturn_drop_max_pct"]}',
+        "Downturn duration (months)": f'{d["downturn_duration_min"]}–{d["downturn_duration_max"]}',
+        "Emergency expense probability per month (%)": d["emergency_probability_pct"],
+        "Emergency expense range (INR)": f'{d["emergency_min"]}–{d["emergency_max"]}',
+        "Rent shock probability (%)": d["rent_shock_probability_pct"],
+        "Rent increase if shock (%)": d["rent_increase_pct"],
     }
     if r:
         report.update({
-            "Survival probability (%)": round(r["probability"], 2),
+            "Simulated survival share (%)": round(r["probability"], 2),
+            "Probability of ending in profit (%)": round(r["profitability_probability"], 2),
+            "Investment payback probability (%)": round(r["payback_probability"], 2),
             "Median total revenue (INR)": round(r["median_revenue"], 2),
             "Median monthly profit (INR)": round(r["median_monthly_profit"], 2),
             "Median ending cash (INR)": round(r["median_cash"], 2),
             "Successful scenarios": r["survived"],
             "Failed scenarios": r["failed"],
         })
-    # Keep the original values (including numbers) for CSV export.
-    report_df = pd.DataFrame(list(report.items()), columns=["Metric", "Value"])
+    return report
 
-    # Streamlit's Arrow serializer requires a consistent column type.
-    # The report contains both text and numeric values, so use a string-only
-    # copy for display while retaining the original report_df for downloading.
+
+def build_html_report(d, r, rating):
+    rows = "".join(
+        f"<tr><td>{escape(str(k))}</td><td>{escape(str(v))}</td></tr>"
+        for k, v in build_report_dict(d, r).items()
+    )
+    stars = "★" * rating["stars"] + "☆" * (5 - rating["stars"]) if rating else "n/a"
+    label = escape(rating["label"]) if rating else ""
+    insights = "".join(
+        f"<li><b>{escape(t)}.</b> {escape(b)}</li>" for _, t, b, _ in build_insights(d, r)
+    ) if r else ""
+    kpis = ""
+    if r:
+        kpis = (
+            f'<div class="k"><span>Survival share</span><b>{r["probability"]:.1f}%</b></div>'
+            f'<div class="k"><span>Median end cash</span><b>{escape(money_short(r["median_cash"]))}</b></div>'
+            f'<div class="k"><span>Avg monthly profit</span><b>{escape(money_short(r["median_monthly_profit"]))}</b></div>'
+            f'<div class="k"><span>Payback chance</span><b>{r["payback_probability"]:.0f}%</b></div>'
+        )
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>{escape(d["name"])} – CRASHTEST AI one-pager</title>
+<style>
+body{{font-family:Arial,Helvetica,sans-serif;color:#1c2033;max-width:860px;margin:32px auto;padding:0 20px}}
+h1{{margin:0 0 4px}} .sub{{color:#666;margin-bottom:18px}}
+.rate{{font-size:28px;color:#e5a000;letter-spacing:3px}}
+.kpis{{display:flex;gap:12px;flex-wrap:wrap;margin:18px 0}}
+.k{{border:1px solid #d8dbe8;border-radius:10px;padding:10px 14px;min-width:150px}}
+.k span{{display:block;color:#666;font-size:12px}} .k b{{font-size:20px}}
+table{{border-collapse:collapse;width:100%;font-size:14px}}
+td{{border-bottom:1px solid #e5e7f0;padding:6px 8px}} td:first-child{{color:#555;width:55%}}
+.note{{background:#f4f2ff;border-radius:8px;padding:10px 14px;font-size:12.5px;color:#444;margin-top:22px}}
+</style></head><body>
+<h1>{escape(d["name"])}</h1>
+<div class="sub">{escape(str(d["type"]))} · {escape(str(d["location"]))} · generated {datetime.now():%d %b %Y}</div>
+<div class="rate">{stars}</div><div class="sub">Crash Safety Rating: {label}</div>
+<div class="kpis">{kpis}</div>
+<h3>Key findings</h3><ul>{insights}</ul>
+<h3>Assumptions and results</h3><table>{rows}</table>
+<div class="note">Generated by CRASHTEST AI. Results come from a Monte Carlo simulation of the assumptions entered by the user.
+They describe simulated scenarios, not guaranteed real-world outcomes, and are not financial advice.</div>
+</body></html>"""
+
+
+def reports_page():
+    d, r = st.session_state.details, st.session_state.results
+    page_header("Reports", "View and download your results.")
+    report = build_report_dict(d, r)
+    report_df = pd.DataFrame(list(report.items()), columns=["Metric", "Value"])
     report_display_df = report_df.copy()
     report_display_df["Value"] = report_display_df["Value"].astype(str)
     st.dataframe(report_display_df, width="stretch", hide_index=True)
+
+    if r:
+        rating = safe_rating(d, r)
+        st.download_button(
+            "📄 Download investor one-pager (HTML)",
+            build_html_report(d, r, rating).encode("utf-8"),
+            file_name="crashtest_ai_one_pager.html",
+            mime="text/html",
+            width="stretch",
+        )
+        st.caption("Open the file in a browser and use Print → Save as PDF to share it.")
     st.download_button(
         "⬇ Download business summary (CSV)",
         report_df.to_csv(index=False).encode("utf-8"),
@@ -1222,7 +2034,7 @@ def reports_page():
     )
     if r:
         monthly = pd.DataFrame({
-            "Month": range(1, d["months"] + 1),
+            "Month": range(1, int(d["months"]) + 1),
             "Revenue (INR)": r["monthly_revenue"],
             "Profit (INR)": r["monthly_profit"],
             "Operating cost (INR)": r["monthly_cost"],
@@ -1241,58 +2053,78 @@ def reports_page():
 # -------------------------- SIDEBAR & ROUTING --------------------------
 
 def main():
+    # Normalize session data created by older app versions.
+    current_details = st.session_state.get("details")
+    if not isinstance(current_details, dict):
+        current_details = {}
+    migrated_details = default_details()
+    migrated_details.update(current_details)
+    if not migrated_details.get("type"):
+        migrated_details["type"] = current_details.get("category", "")
+    st.session_state.details = migrated_details
+
     if not st.session_state.logged_in:
         auth_page()
         return
-    # Recalculate results created by the old simulation engine.
-current_results = st.session_state.results
 
-if (
-    current_results
-    and current_results.get("model_version") != MODEL_VERSION
-):
-    with st.spinner("Updating business simulation model..."):
-        st.session_state.results = simulate_business(
-            st.session_state.details,
-            seed=42
-        )
+    # Refresh results created by an older simulation model.
+    current_results = st.session_state.results
+    if current_results and current_results.get("model_version") != MODEL_VERSION:
+        details_ok, _msg = validate_business_details(st.session_state.details)
+        if details_ok:
+            with st.spinner("Updating business simulation model..."):
+                st.session_state.results = simulate_business(st.session_state.details, seed=DEFAULT_SEED)
+        else:
+            st.session_state.results = None
+            st.session_state.page_to_set = "Setup"
+            st.session_state.legacy_notice = True
+        save_workspace()
 
-    save_workspace()
-
-    # Set navigation state before instantiating the radio widget.
+    # Apply requested navigation BEFORE creating the radio widget.
     pending = st.session_state.get("page_to_set")
     if pending in NAV_ITEMS:
         st.session_state.page_choice = pending
         st.session_state.page_to_set = None
 
     with st.sidebar:
-        st.markdown("""
-        <div style="display:flex;align-items:center;gap:12px;margin:4px 0 24px 0">
-          <div style="background:#725DE5;border-radius:12px;padding:10px;font-size:22px">📊</div>
-          <div><div class="brand-title">CRASHTEST AI</div><div class="brand-sub">BUSINESS INTELLIGENCE</div></div>
+        H("""
+        <div style="display:flex;align-items:center;gap:12px;margin:4px 0 20px 0">
+          <div style="background:linear-gradient(135deg,#6B55E0,#8069F2);border-radius:12px;padding:10px;font-size:22px">📊</div>
+          <div><div class="brand-title">CRASHTEST AI</div><div class="brand-sub">Business intelligence</div></div>
         </div>
-        """, unsafe_allow_html=True)
-        st.markdown('<div class="small-stat">MAIN MENU</div>', unsafe_allow_html=True)
+        """)
+
         selected = st.radio(
             "Main menu",
             NAV_ITEMS,
             key="page_choice",
+            format_func=lambda item: f"{NAV_ICONS.get(item, '•')}  {item}",
             label_visibility="collapsed"
         )
+
         st.divider()
-        st.markdown('<div class="small-stat">BUSINESS PROFILE</div>', unsafe_allow_html=True)
-        st.write(f'🏢 {st.session_state.details["name"]}')
-        st.write(f'📁 {st.session_state.details["type"]}')
+        st.markdown('<div class="small-stat">Business profile</div>', unsafe_allow_html=True)
+        st.write(f'🏢 {st.session_state.details.get("name") or "Unnamed startup"}')
+        st.write(f'📁 {st.session_state.details.get("type") or "Category not selected"}')
+        if st.session_state.results:
+            st.write(f'🎯 Survival share: **{st.session_state.results["probability"]:.0f}%**')
+
         st.divider()
-        if st.button("＋ START NEW ANALYSIS", width="stretch"):
+        if st.button("＋ Start new analysis", width="stretch"):
             st.session_state.details = default_details()
             st.session_state.results = None
             st.session_state.onboarding_step = 0
+            st.session_state.page_to_set = "Setup"
+            st.session_state.pop("rescue_out", None)
+            st.session_state.pop("what_if_result", None)
             save_workspace()
-            navigate("Setup")
+            st.rerun()
+
         if st.button("↻ Edit business profile", width="stretch"):
             st.session_state.onboarding_step = 0
-            navigate("Setup")
+            st.session_state.page_to_set = "Setup"
+            st.rerun()
+
         st.divider()
         st.caption(f'Signed in: {st.session_state.email}')
         if st.button("Log out", width="stretch"):
@@ -1300,22 +2132,33 @@ if (
                 del st.session_state[key]
             st.rerun()
 
-    if selected == "Overview":
-        overview_page()
-    elif selected == "Setup":
+    # Do not let analytics pages run against an empty or incomplete profile.
+    profile_ok, _ = validate_business_details(st.session_state.details)
+    if not profile_ok and selected != "Setup":
+        if st.session_state.pop("legacy_notice", False):
+            st.warning(
+                "Your saved workspace was created with an older version of the app "
+                "and is missing some inputs. Please complete the form below and "
+                "re-run the assessment."
+            )
+        else:
+            st.info("Complete the startup assessment form before opening the analysis pages.")
         onboarding_page()
-    elif selected == "Analysis":
-        business_analysis_page()
-    elif selected == "Simulation":
-        simulation_page()
-    elif selected == "Risk":
-        risk_analysis_page()
-    elif selected == "What-if":
-        what_if_page()
-    elif selected == "Break-even":
-        break_even_page()
-    elif selected == "Reports":
-        reports_page()
+        return
+
+    pages = {
+        "Overview": overview_page,
+        "Setup": onboarding_page,
+        "Analysis": business_analysis_page,
+        "Simulation": simulation_page,
+        "Risk": risk_analysis_page,
+        "Stress Lab": stress_lab_page,
+        "Rescue Plan": rescue_plan_page,
+        "What-if": what_if_page,
+        "Break-even": break_even_page,
+        "Reports": reports_page,
+    }
+    pages[selected]()
 
 
 if __name__ == "__main__":
